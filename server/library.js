@@ -278,7 +278,7 @@ class Library {
     for (const it of this.items.values()) {
       if (!it.file) continue;
       const p = probes[it.file.key];
-      if (!p || p.mtime !== it.file.mtime) this.probeQ.push(it.id);
+      if (!p || p.mtime !== it.file.mtime || p.ver !== 2) this.probeQ.push(it.id);
       if (!it.private && (it.type === 'episode' || it.type === 'video' || (it.type === 'movie' && !it.poster && !it.backdrop)) && !it.thumb && !fs.existsSync(this.thumbPath(it))) this.thumbQ.push(it.id);
     }
     this.pump();
@@ -299,14 +299,14 @@ class Library {
       while (this.probeQ.length) {
         const it = this.items.get(this.probeQ.shift()); if (!it) continue;
         const out = await this.run('ffprobe', ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', it.file.path]);
-        const p = { mtime: it.file.mtime, dur: 0, v: null, a: [], s: [] };
+        const p = { mtime: it.file.mtime, ver: 2, dur: 0, v: null, a: [], s: [] };
         try {
           const j = JSON.parse(out);
           p.dur = +j.format.duration || 0;
           for (const s of j.streams) {
             const tg = s.tags || {};
             if (s.codec_type === 'video' && !p.v && s.disposition?.attached_pic !== 1) {
-              p.v = { codec: s.codec_name, w: s.width, h: s.height, hdr: /smpte2084|arib-std-b67/.test(s.color_transfer || '') };
+              p.v = { codec: s.codec_name, profile: s.profile || '', bits: /1[02]le|1[02]be|p01[02]|10$|12$/.test(s.pix_fmt || '') ? 10 : 8, w: s.width, h: s.height, hdr: /smpte2084|arib-std-b67/.test(s.color_transfer || '') };
               // VR / 3D metadata written by cameras and editors (spherical video, stereo 3D, MKV StereoMode)
               for (const sd of s.side_data_list || []) {
                 if (/spherical/i.test(sd.side_data_type || '')) { const pr = String(sd.projection || '').toLowerCase(); p.v.spherical = pr.includes('fisheye') ? 'fisheye180' : pr.includes('tiled') || (+sd.bound_left || +sd.bound_right) ? 'equi180' : pr.includes('equirect') ? 'equi360' : null; }

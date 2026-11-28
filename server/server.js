@@ -151,7 +151,8 @@ route('GET', '/api/state', (req, res, { profile }) => json(res, {
   serverName: store.get('settings').serverName, profiles: store.get('profiles').map(pubProfile), profile: profile ? pubProfile(profile) : null,
   prefs: profile ? store.user(profile.id).prefs : null, hasFfmpeg: lib.hasFfmpeg, scanning: lib.scanning, lastScan: lib.lastScan,
   libraries: lib.libs.map((l) => ({ name: l.name, type: l.type, path: l.path, ok: fs.existsSync(l.path), count: lib.all().filter((i) => i.lib === l.name && i.type !== 'episode').length })),
-  live: !!store.get('settings').liveM3u, httpsPort: httpsOn ? HTTPS_PORT : null
+  live: !!store.get('settings').liveM3u, httpsPort: httpsOn ? HTTPS_PORT : null,
+  convert: { remux: !!store.get('settings').allowRemux && lib.hasFfmpeg, full: !!store.get('settings').allowFullConvert && lib.hasFfmpeg }
 }), { open: true });
 
 route('POST', '/api/profiles', async (req, res, { profile }) => {

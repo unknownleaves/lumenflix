@@ -462,12 +462,59 @@ function mountPlayer(it, startT) {
     t = Math.max(0, Math.min(dur() ? dur() - 1 : t, t));
     if (P.mode === 'direct') v.currentTime = t; else if (P.mode !== 'live') load(t);
   }
-  v.addEventListener('error', () => {
-    if (P.mode === 'direct' && S.server.hasFfmpeg && !it.live) { toast('This file needs its sound converted to play here. Switching…'); P.mode = 'remux'; load(now()); return; }
-    const code = v.error?.code;
-    showMsg(code === 4 ? (it.playback?.warn || 'This browser can’t play this file. Try audio conversion in Settings, or open it on another device.') : 'Playback stopped. The server may be busy converting another video.');
+  // ---- when a file won't play: check what this browser supports, then try each fallback in turn ----
+  const tried = new Set();
+  const conv = () => S.server.convert || {};
+  const details = () => [(it.container || '').toUpperCase(), it.video ? `${(it.video.codec || '').toUpperCase()}${it.video.bits > 8 ? ' 10-bit' : ''}${it.video.h ? ' ' + vidLabel(it.video) : ''}` : '', it.audio?.[0] ? `${(it.audio[0].codec || '').toUpperCase()} sound` : ''].filter(Boolean).join(' · ');
+  function browserCanPlayVideo() {
+    const c = it.video?.codec; if (!c || it.live) return true;
+    const b = it.video.bits > 8;
+    const str = { h264: b ? 'avc1.6E0028' : 'avc1.640028', hevc: b ? 'hvc1.2.4.L120.90' : 'hvc1.1.6.L120.90', vp9: b ? 'vp09.02.40.10' : 'vp09.00.40.08', av1: b ? 'av01.0.08M.10' : 'av01.0.08M.08', vp8: 'vp8' }[c];
+    if (!str) return false;                                   // MPEG-4/DivX, WMV, MPEG-2…: no browser plays these
+    const type = `video/${c === 'vp8' || c === 'vp9' ? 'webm' : 'mp4'}; codecs="${str}"`;
+    try { if (window.MediaSource?.isTypeSupported?.(type)) return true; } catch {}
+    return document.createElement('video').canPlayType(type) !== '';
+  }
+  function cantPlay(reason) {
+    const admin = S.me.admin && S.server.hasFfmpeg && !conv().full;
+    v.pause();
+    let m = $('.msg', pl); if (!m) { m = document.createElement('div'); m.className = 'msg'; pl.append(m); }
+    m.innerHTML = `<b style="font-size:18px">This video can’t play in this browser</b><p style="margin:0">${esc(reason)}</p>${details() ? `<p class="muted" style="margin:0;font-size:13px">File: ${esc(details())}</p>` : ''}
+      <div class="row-h" style="justify-content:center">${admin ? '<button class="btn primary" id="mconv">Turn on video conversion and play</button>' : ''}<a class="btn" href="/stream/${it.id}?dl=1" download>Download file</a><button class="btn" id="mback">Go back</button></div>
+      ${admin ? '<p class="muted" style="margin:0;font-size:13px">Conversion makes a 720p copy while you watch. It uses more of the NAS’s processor, one video at a time. You can turn it off again in Settings.</p>' : !S.me.admin && S.server.hasFfmpeg && !conv().full ? '<p class="muted" style="margin:0;font-size:13px">Ask an admin to turn on video conversion in Settings.</p>' : ''}`;
+    $('#mback').onclick = exit;
+    $('#mconv')?.addEventListener('click', async () => {
+      try { await api('/api/settings', { method: 'PUT', body: { allowFullConvert: true } }); } catch (e) { return toast(e.message); }
+      S.server.convert = { ...conv(), full: true }; m.remove(); P.mode = 'convert'; tried.clear(); load(now()); toast('Converting while you watch…');
+    });
+  }
+  async function serverReason(url) {   // a conversion that failed usually answered with a reason (busy, turned off…)
+    try { const ac = new AbortController(); const r = await fetch(url, { signal: ac.signal, credentials: 'same-origin' }); ac.abort(); if (!r.ok) { const j = await r.json().catch(() => null); return j?.error || null; } } catch {}
+    return null;
+  }
+  v.addEventListener('error', async () => {
+    if (it.live) return cantPlay('The live channel stopped or couldn’t be converted.');
+    tried.add(P.mode);
+    const videoOK = browserCanPlayVideo();
+    if (!tried.has('remux') && videoOK && conv().remux && P.mode === 'direct') { P.mode = 'remux'; toast('Switching to converted sound…'); return load(now()); }
+    if (!tried.has('convert') && conv().full) { P.mode = 'convert'; toast('Converting this video while you watch…'); return load(now()); }
+    const why = P.mode !== 'direct' ? await serverReason(v.currentSrc || v.src) : null;
+    cantPlay(why || (!videoOK ? `Its picture is in a format this browser doesn’t support${it.video?.codec === 'hevc' ? ' (HEVC/H.265 — Safari, Edge with the HEVC extension, and most TVs and phones can play it)' : ''}.` : !S.server.hasFfmpeg ? 'The server has no ffmpeg to convert it.' : 'The file may be damaged, or the browser doesn’t support how it’s packaged.'));
   });
-  const showMsg = (t) => { let m = $('.msg', pl); if (!m) { m = document.createElement('div'); m.className = 'msg'; pl.append(m); } m.innerHTML = `<p style="margin:0">${esc(t)}</p><button class="btn" id="mback">Go back</button>`; $('#mback').onclick = exit; };
+  const showMsg = (t) => cantPlay(t);
+  // Safety net: sound plays but no picture arrives (the browser silently skipped an unsupported video track)
+  v.addEventListener('playing', () => setTimeout(() => {
+    if (!it.live && it.video && !v.paused && v.readyState >= 2 && v.videoWidth === 0 && !$('.msg', pl)) {
+      tried.add(P.mode); if (P.mode !== 'convert') tried.add('remux');
+      if (!tried.has('convert') && conv().full) { P.mode = 'convert'; toast('No picture in this browser, converting the video…'); load(now()); }
+      else { v.pause(); cantPlay(`Its picture is in a format this browser doesn\u2019t support${it.video?.codec === 'hevc' ? ' (HEVC/H.265 \u2014 Safari, Edge with the HEVC extension, and most TVs and phones can play it)' : ''}.`); }
+    }
+  }, 2000));
+  if (!it.live && P.mode !== 'convert' && !browserCanPlayVideo()) {
+    tried.add('direct'); tried.add('remux');
+    if (conv().full) { P.mode = 'convert'; setTimeout(() => toast('This browser can’t play this video’s format, so the server is converting it.'), 300); }
+    else setTimeout(() => cantPlay(`Its picture is in a format this browser doesn’t support${it.video?.codec === 'hevc' ? ' (HEVC/H.265 — Safari, Edge with the HEVC extension, and most TVs and phones can play it)' : ''}.`), 50);
+  }
   // progress reporting (every 10s, on pause, on leave)
   let lastSent = 0;
   const report = (force) => { if (it.live || !dur()) return; const t = now(); if (!force && Math.abs(t - lastSent) < 10) return; lastSent = t; const b = JSON.stringify({ id: it.id, pos: t, dur: dur() }); if (force && navigator.sendBeacon) navigator.sendBeacon('/api/progress', new Blob([b], { type: 'application/json' })); else post('/api/progress', JSON.parse(b)).catch(() => {}); };
