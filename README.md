@@ -126,7 +126,8 @@ Lumenflix uses the renderer from **[Lumen VR Player](https://github.com/unknownl
 
 - **Direct play first.** The browser receives the file as-is, so the NAS only reads from disk.
 - **Sound conversion** is used only when a file has Dolby/DTS sound or another track the browser can't play. It copies the picture and converts just the audio, which is cheap. You can turn it off in Settings.
-- **Video conversion** (for AVI, WMV, MPEG-2) is **off by default** because it's heavy. If you turn it on, it's limited to 720p and to the number of videos you allow at once (default 1).
+- **Video conversion** (for AVI, WMV, MPEG-2, or videos too big or new for a browser) is **off by default** because it's heavy. If you turn it on, it's limited to 720p (VR: 2560 wide) and to the number of videos you allow at once (default 1).
+- **Intel NAS (DXP series):** uncomment the `devices: /dev/dri` lines in the compose file and Lumenflix converts on the Intel video chip (Quick Sync), at up to 3840 wide for VR, with little processor use. It checks this at startup and logs the result. **ARM models (DH4300 Plus)** convert on the processor.
 - New files are read once (`ffprobe` for details and one thumbnail per video) at the lowest priority, one at a time. After that a scan only checks file dates.
 - **Lite mode** (Settings › This device) turns off big backgrounds and animations for older TVs.
 - Settings › *Server right now* shows processor use, memory and active streams.

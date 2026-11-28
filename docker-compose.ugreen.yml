@@ -17,5 +17,9 @@ services:
       - /volume1/Media/Movies:/media/movies:ro
       - /volume1/Media/TV:/media/tv:ro
       - /volume1/Family/Videos:/media/home:ro
+    # Intel NAS only (DXP series): uncomment to convert video on the Intel video chip instead of the processor.
+    # Leave commented on ARM models such as the DH4300 Plus, where /dev/dri may not exist.
+    # devices:
+    #   - /dev/dri:/dev/dri
     mem_limit: 768m
     cpus: 2.0

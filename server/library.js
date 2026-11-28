@@ -90,6 +90,21 @@ class Library {
   async init() {
     this.hasFfmpeg = await new Promise((r) => { const p = spawn('ffprobe', ['-version']); p.on('error', () => r(false)); p.on('close', (c) => r(c === 0)); });
     this.log(this.hasFfmpeg ? 'ffmpeg found: probing, thumbnails and audio conversion enabled' : 'ffmpeg not found: direct play only');
+    this.hw = null;
+    if (this.hasFfmpeg) await this.detectHardware();
+  }
+  // Intel Quick Sync / VAAPI (UGREEN DXP models): convert video on the chip's media engine instead of the processor.
+  // Needs the container to see /dev/dri (see docker-compose). Tested once at startup with a tiny clip.
+  async detectHardware() {
+    const dev = process.env.VAAPI_DEVICE || '/dev/dri/renderD128';
+    if (!fs.existsSync(dev)) { this.log('no /dev/dri: video conversion uses the processor'); return; }
+    const tmp = path.join(require('os').tmpdir(), 'lf-hwtest.mp4');
+    const run = (args) => new Promise((r) => { const p = spawn('ffmpeg', args, { stdio: 'ignore' }); p.on('error', () => r(false)); p.on('close', (c) => r(c === 0)); });
+    const made = await run(['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=30:duration=1', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', tmp]);
+    const ok = made && await run(['-v', 'error', '-hwaccel', 'vaapi', '-hwaccel_device', dev, '-hwaccel_output_format', 'vaapi', '-i', tmp, '-vf', 'scale_vaapi=w=640:h=360:format=nv12', '-c:v', 'h264_vaapi', '-qp', '24', '-f', 'null', '-']);
+    try { fs.unlinkSync(tmp); } catch {}
+    if (ok) { this.hw = { type: 'vaapi', dev }; this.log(`hardware video conversion available (${dev})`); }
+    else this.log('hardware video conversion not available: using the processor');
   }
   get(id) { return this.items.get(id); }
   all(type) { return [...this.items.values()].filter((i) => !type || i.type === type); }
@@ -306,7 +321,7 @@ class Library {
           for (const s of j.streams) {
             const tg = s.tags || {};
             if (s.codec_type === 'video' && !p.v && s.disposition?.attached_pic !== 1) {
-              p.v = { codec: s.codec_name, profile: s.profile || '', bits: /1[02]le|1[02]be|p01[02]|10$|12$/.test(s.pix_fmt || '') ? 10 : 8, w: s.width, h: s.height, hdr: /smpte2084|arib-std-b67/.test(s.color_transfer || '') };
+              p.v = { codec: s.codec_name, profile: s.profile || '', level: +s.level || 0, fps: (() => { const [a, b] = String(s.avg_frame_rate || '0/1').split('/'); return +b ? Math.round(+a / +b) : 0; })(), bits: /1[02]le|1[02]be|p01[02]|10$|12$/.test(s.pix_fmt || '') ? 10 : 8, w: s.width, h: s.height, hdr: /smpte2084|arib-std-b67/.test(s.color_transfer || '') };
               // VR / 3D metadata written by cameras and editors (spherical video, stereo 3D, MKV StereoMode)
               for (const sd of s.side_data_list || []) {
                 if (/spherical/i.test(sd.side_data_type || '')) { const pr = String(sd.projection || '').toLowerCase(); p.v.spherical = pr.includes('fisheye') ? 'fisheye180' : pr.includes('tiled') || (+sd.bound_left || +sd.bound_right) ? 'equi180' : pr.includes('equirect') ? 'equi360' : null; }

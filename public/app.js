@@ -454,7 +454,7 @@ function mountPlayer(it, startT) {
     P.ended = false;
     if (P.mode === 'live') { v.src = `/live/${it.liveIdx}`; P.offset = 0; }
     else if (P.mode === 'direct') { P.offset = 0; v.src = `/stream/${it.id}`; if (t) v.addEventListener('loadedmetadata', () => { v.currentTime = t; }, { once: true }); }
-    else { P.offset = Math.max(0, Math.floor(t)); v.src = `/stream/${it.id}/convert?t=${P.offset}&a=${P.audio}${P.mode === 'convert' ? '&full=1' : ''}`; }
+    else { P.offset = Math.max(0, Math.floor(t)); v.src = `/stream/${it.id}/convert?t=${P.offset}&a=${P.audio}${P.mode === 'convert' ? '&full=1&w=' + convW() : ''}`; }
     v.playbackRate = P.speed;
     v.play().catch(() => {}); applyCues(); $('#pmode').textContent = modeText();
   }
@@ -465,8 +465,24 @@ function mountPlayer(it, startT) {
   // ---- when a file won't play: check what this browser supports, then try each fallback in turn ----
   const tried = new Set();
   const conv = () => S.server.convert || {};
-  const details = () => [(it.container || '').toUpperCase(), it.video ? `${(it.video.codec || '').toUpperCase()}${it.video.bits > 8 ? ' 10-bit' : ''}${it.video.h ? ' ' + vidLabel(it.video) : ''}` : '', it.audio?.[0] ? `${(it.audio[0].codec || '').toUpperCase()} sound` : ''].filter(Boolean).join(' · ');
+  const details = () => [(it.container || '').toUpperCase(), it.video ? `${(it.video.codec || '').toUpperCase()}${it.video.level ? ' level ' + (it.video.codec === 'h264' ? (it.video.level / 10).toFixed(1) : it.video.level) : ''}${it.video.bits > 8 ? ' 10-bit' : ''}${it.video.w ? ` ${it.video.w}×${it.video.h}` : ''}${it.video.fps ? ' ' + it.video.fps + 'fps' : ''}` : '', it.vr?.label || '', it.audio?.[0] ? `${(it.audio[0].codec || '').toUpperCase()} sound` : ''].filter(Boolean).join(' · ');
+  // Can this browser decode the picture at its real size? (VR files are often 5760×2880 or 8K, beyond many PC decoders)
+  let sizeOK = true;
+  async function checkSize() {
+    const vd = it.video; if (!vd?.codec || !vd.w || it.live || !navigator.mediaCapabilities) return;
+    const b = vd.bits > 8, px = vd.w * vd.h;
+    const lvl = px > 4096 * 2304 ? '3C' : px > 1920 * 1088 ? '33' : '28';
+    const str = { h264: (b ? 'avc1.6E00' : 'avc1.6400') + lvl, hevc: `hvc1.${b ? 2 : 1}.${b ? 4 : 6}.L${px > 4096 * 2304 ? 183 : 153}.B0`, vp9: b ? 'vp09.02.51.10' : 'vp09.00.51.08', av1: b ? 'av01.0.16M.10' : 'av01.0.16M.08' }[vd.codec];
+    if (!str) return;
+    try {
+      const r = await navigator.mediaCapabilities.decodingInfo({ type: 'file', video: { contentType: `video/${vd.codec === 'vp9' ? 'webm' : 'mp4'}; codecs="${str}"`, width: vd.w, height: vd.h, bitrate: 40e6, framerate: vd.fps || 30 } });
+      sizeOK = !!r.supported;
+    } catch {}
+  }
+  const tooBig = () => `Its picture is ${it.video.w}×${it.video.h}, bigger than this browser can decode in ${(it.video.codec || '').toUpperCase()}. ${it.vr?.label ? 'VR headsets (for example the Quest browser on the secure address) usually can. ' : ''}`;
+  const convW = () => (it.vr?.label ? 3840 : 1920);
   function browserCanPlayVideo() {
+    if (!sizeOK) return false;
     const c = it.video?.codec; if (!c || it.live) return true;
     const b = it.video.bits > 8;
     const str = { h264: b ? 'avc1.6E0028' : 'avc1.640028', hevc: b ? 'hvc1.2.4.L120.90' : 'hvc1.1.6.L120.90', vp9: b ? 'vp09.02.40.10' : 'vp09.00.40.08', av1: b ? 'av01.0.08M.10' : 'av01.0.08M.08', vp8: 'vp8' }[c];
@@ -481,7 +497,7 @@ function mountPlayer(it, startT) {
     let m = $('.msg', pl); if (!m) { m = document.createElement('div'); m.className = 'msg'; pl.append(m); }
     m.innerHTML = `<b style="font-size:18px">This video can’t play in this browser</b><p style="margin:0">${esc(reason)}</p>${details() ? `<p class="muted" style="margin:0;font-size:13px">File: ${esc(details())}${lastErr ? ` · Tried: ${esc(lastErr.tried.map((t) => ({ direct: 'as-is', remux: 'converted sound', convert: 'converted video' }[t] || t)).join(', '))} · Browser error ${lastErr.code ?? '?'} (${esc({ 1: 'stopped', 2: 'network', 3: 'decoding', 4: 'not supported' }[lastErr.code] || 'unknown')})` : ''}</p>` : ''}
       <div class="row-h" style="justify-content:center">${admin ? '<button class="btn primary" id="mconv">Turn on video conversion and play</button>' : ''}<a class="btn" href="/stream/${it.id}?dl=1" download>Download file</a><button class="btn" id="mback">Go back</button></div>
-      ${admin ? '<p class="muted" style="margin:0;font-size:13px">Conversion makes a 720p copy while you watch. It uses more of the NAS’s processor, one video at a time. You can turn it off again in Settings.</p>' : !S.me.admin && S.server.hasFfmpeg && !conv().full ? '<p class="muted" style="margin:0;font-size:13px">Ask an admin to turn on video conversion in Settings.</p>' : ''}`;
+      ${admin ? `<p class="muted" style="margin:0;font-size:13px">Conversion makes ${it.vr?.label ? 'a lower-resolution VR copy' : 'a 720p copy'} while you watch${S.server.convert?.hw ? ', using the NAS’s video chip, one video at a time.' : '. It uses more of the NAS’s processor, one video at a time.'} You can turn it off again in Settings.</p>` : !S.me.admin && S.server.hasFfmpeg && !conv().full ? '<p class="muted" style="margin:0;font-size:13px">Ask an admin to turn on video conversion in Settings.</p>' : ''}`;
     $('#mback').onclick = exit;
     $('#mconv')?.addEventListener('click', async () => {
       try { await api('/api/settings', { method: 'PUT', body: { allowFullConvert: true } }); } catch (e) { return toast(e.message); }
@@ -514,7 +530,7 @@ function mountPlayer(it, startT) {
     if (!tried.has('convert') && conv().full) { P.mode = 'convert'; toast('Converting this video while you watch…'); return load(now()); }
     const why = (P.mode !== 'direct' ? await serverReason(v.currentSrc || v.src) : null) || (videoOK ? await checkConnection() : null);
     lastErr = { code: v.error?.code, tried: [...tried] };
-    cantPlay(why || (!videoOK ? `Its picture is in a format this browser doesn’t support${it.video?.codec === 'hevc' ? ' (HEVC/H.265 — Safari, Edge with the HEVC extension, and most TVs and phones can play it)' : ''}.` : !S.server.hasFfmpeg ? 'The server has no ffmpeg to convert it.' : 'The file may be damaged, or the browser doesn’t support how it’s packaged.'));
+    cantPlay(why || (!sizeOK ? tooBig() : !videoOK ? `Its picture is in a format this browser doesn’t support${it.video?.codec === 'hevc' ? ' (HEVC/H.265 — Safari, Edge with the HEVC extension, and most TVs and phones can play it)' : ''}.` : !S.server.hasFfmpeg ? 'The server has no ffmpeg to convert it.' : 'The file may be damaged, or the browser doesn’t support how it’s packaged.'));
   });
   const showMsg = (t) => cantPlay(t);
   // Safety net: sound plays but no picture arrives (the browser silently skipped an unsupported video track)
@@ -525,11 +541,12 @@ function mountPlayer(it, startT) {
       else { v.pause(); cantPlay(`Its picture is in a format this browser doesn\u2019t support${it.video?.codec === 'hevc' ? ' (HEVC/H.265 \u2014 Safari, Edge with the HEVC extension, and most TVs and phones can play it)' : ''}.`); }
     }
   }, 2000));
-  if (!it.live && P.mode !== 'convert' && !browserCanPlayVideo()) {
+  const precheck = () => { if (!it.live && P.mode !== 'convert' && !browserCanPlayVideo()) {
     tried.add('direct'); tried.add('remux');
     if (conv().full) { P.mode = 'convert'; setTimeout(() => toast('This browser can’t play this video’s format, so the server is converting it.'), 300); }
-    else setTimeout(() => cantPlay(`Its picture is in a format this browser doesn’t support${it.video?.codec === 'hevc' ? ' (HEVC/H.265 — Safari, Edge with the HEVC extension, and most TVs and phones can play it)' : ''}.`), 50);
-  }
+    else setTimeout(() => cantPlay(!sizeOK ? tooBig() : `Its picture is in a format this browser doesn’t support${it.video?.codec === 'hevc' ? ' (HEVC/H.265 — Safari, Edge with the HEVC extension, and most TVs and phones can play it)' : ''}.`), 50);
+  }  };
+
   // progress reporting (every 10s, on pause, on leave)
   let lastSent = 0;
   const report = (force) => { if (it.live || !dur()) return; const t = now(); if (!force && Math.abs(t - lastSent) < 10) return; lastSent = t; const b = JSON.stringify({ id: it.id, pos: t, dur: dur() }); if (force && navigator.sendBeacon) navigator.sendBeacon('/api/progress', new Blob([b], { type: 'application/json' })); else post('/api/progress', JSON.parse(b)).catch(() => {}); };
@@ -685,7 +702,7 @@ function mountPlayer(it, startT) {
   if (P.mode === 'convert') toast('This video is being converted on the server, which uses more power.');
   if (plan.warn) toast(plan.warn);
   const pref = S.prefs.subLang; if (pref) { const s = it.subs.find((x) => x.lang === pref); if (s) setSub(s.key); }
-  load(startT); pl.focus(); poke();
+  checkSize().then(() => { precheck(); if (P.mode === 'convert') toast(it.vr?.label ? 'Converting this VR video for this browser…' : 'This video is being converted on the server.'); load(startT); }); pl.focus(); poke();
 }
 
 // ---------- search ----------

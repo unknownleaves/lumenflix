@@ -86,7 +86,7 @@ function srtToVtt(s) {
 }
 
 // ffmpeg conversion, streamed as fragmented MP4. 'remux' copies the picture (cheap), 'full' re-encodes (expensive).
-function convert(req, res, input, { t = 0, audio = 0, full = false, live = false, profile }) {
+function convert(req, res, input, { t = 0, audio = 0, full = false, live = false, profile, maxW = 1280, src = null }) {
   const s = store.get('settings');
   if (!lib.hasFfmpeg) return fail(res, 501, 'ffmpeg is not installed on the server');
   if (full && !s.allowFullConvert) return fail(res, 403, 'Full conversion is turned off in Settings');
@@ -95,9 +95,15 @@ function convert(req, res, input, { t = 0, audio = 0, full = false, live = false
   for (const [k, v] of active.convert) if (v.profile === profile?.id) { v.proc.kill('SIGKILL'); active.convert.delete(k); }
   if (active.convert.size >= Math.max(0, +s.maxConverting)) return fail(res, 429, `The server is already converting ${active.convert.size} video(s). Try again shortly, or raise the limit in Settings.`);
   const args = ['-hide_banner', '-loglevel', 'error'];
+  // Output width: normal videos 1280 (1920 with hardware), VR up to 3840 with hardware or 2560 on the processor.
+  const hw = full && lib.hw && !live;
+  const w = Math.min(maxW, hw ? 3840 : maxW > 1280 ? 2560 : 1280, src?.w || 99999);
+  const h = src?.w && src?.h ? Math.round(w * src.h / src.w / 2) * 2 : 0;
+  if (hw) args.push('-hwaccel', 'vaapi', '-hwaccel_device', lib.hw.dev, '-hwaccel_output_format', 'vaapi');
   if (t > 0) args.push('-ss', String(t));
   args.push('-i', input, '-map', '0:v:0', '-map', `0:a:${audio}?`, '-sn', '-dn');
-  if (full) args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-vf', "scale='min(1280,iw)':-2", '-pix_fmt', 'yuv420p');
+  if (hw && h) args.push('-vf', `scale_vaapi=w=${w}:h=${h}:format=nv12`, '-c:v', 'h264_vaapi', '-qp', '23', '-bf', '0');
+  else if (full) args.push('-c:v', 'libx264', '-preset', w > 1280 ? 'superfast' : 'veryfast', '-crf', '23', '-vf', `scale='min(${w},iw)':-2`, '-pix_fmt', 'yuv420p');
   else args.push('-c:v', 'copy');
   args.push('-c:a', 'aac', '-ac', '2', '-b:a', '160k', '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', 'pipe:1');
   const proc = spawn('nice', ['-n', full ? '10' : '5', 'ffmpeg', ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -152,7 +158,7 @@ route('GET', '/api/state', (req, res, { profile }) => json(res, {
   prefs: profile ? store.user(profile.id).prefs : null, hasFfmpeg: lib.hasFfmpeg, scanning: lib.scanning, lastScan: lib.lastScan,
   libraries: lib.libs.map((l) => ({ name: l.name, type: l.type, path: l.path, ok: fs.existsSync(l.path), count: lib.all().filter((i) => i.lib === l.name && i.type !== 'episode').length })),
   live: !!store.get('settings').liveM3u, httpsPort: httpsOn ? HTTPS_PORT : null,
-  convert: { remux: !!store.get('settings').allowRemux && lib.hasFfmpeg, full: !!store.get('settings').allowFullConvert && lib.hasFfmpeg }
+  convert: { remux: !!store.get('settings').allowRemux && lib.hasFfmpeg, full: !!store.get('settings').allowFullConvert && lib.hasFfmpeg, hw: !!lib.hw }
 }), { open: true });
 
 route('POST', '/api/profiles', async (req, res, { profile }) => {
@@ -430,7 +436,7 @@ route('GET', '/stream/:id', (req, res, { profile, params, q }) => {
 });
 route('GET', '/stream/:id/convert', (req, res, { profile, params, q }) => {
   const it = lib.get(params.id); if (!it?.file || !canPlay(profile, it)) return fail(res, 404, 'Not found');
-  convert(req, res, it.file.path, { t: +q.get('t') || 0, audio: +q.get('a') || 0, full: q.get('full') === '1', profile });
+  convert(req, res, it.file.path, { t: +q.get('t') || 0, audio: +q.get('a') || 0, full: q.get('full') === '1', profile, maxW: Math.max(640, Math.min(3840, +q.get('w') || 1280)), src: it.probe?.v });
 });
 route('GET', '/trailer/:id', (req, res, { profile, params }) => { const it = lib.get(params.id); if (!it?._trailerPath || !canPlay(profile, it)) return fail(res, 404, 'Not found'); serveFile(req, res, it._trailerPath, null, { track: true }); });
 route('GET', '/subs/:id/:key', async (req, res, { profile, params }) => {
