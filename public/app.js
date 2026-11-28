@@ -299,6 +299,7 @@ on(/^\/title\/(\w+)$/, async (m, q) => {
           <div class="thumb" style="--c:${bg};--f:${fg}"><span class="ph-title" style="font-size:16px">E${e.episode}</span>${imgTag(e.thumb)}${pct ? `<div class="bar"><i style="width:${pct}%"></i></div>` : ''}</div>
           <div class="t"><b>${e.episode}. ${esc(e.title)}</b><span class="muted" style="font-size:13px">${esc(fmtRun(e.runtime))}${p?.done ? ' · Watched' : ''}</span>${e.plot ? `<p>${esc(e.plot)}</p>` : ''}</div></a>`; }).join('')}</div></section>` : ''}
       ${it.cast?.length ? `<section class="stack"><h2 style="font-size:22px">Cast</h2><div class="cast">${it.cast.slice(0, 10).map((c) => `<div class="person"><span class="face" aria-hidden="true">${esc(c.name.split(' ').map((x) => x[0]).slice(0, 2).join(''))}</span><span>${esc(c.name)}</span>${c.role ? `<span class="muted" style="font-size:13px">${esc(c.role)}</span>` : ''}</div>`).join('')}</div></section>` : ''}
+      ${S.me.admin && (it.type === 'movie' || it.type === 'show') ? `<p class="muted" style="margin:0;font-size:14px">Wrong poster or details? Rename the ${it.type === 'show' ? 'show\u2019s folder' : 'file or its folder'} to the exact title and year, e.g. <code>${esc(it.type === 'show' ? 'Northbound (2023)' : 'The Long Harbour (2024)')}</code>, and it updates on the next scan. <button class="btn small" id="refreshinfo" style="margin-left:6px">Refresh info</button></p>` : ''}
       ${it.similar?.length ? `<section class="rowsec"><div class="rowhead"><h2 style="font-size:22px">More like this</h2></div><div class="scroller">${it.similar.map((s) => posterCard(s)).join('')}</div></section>` : ''}
     </div>
     ${fileItem ? `<aside class="panel stack"><h2 style="font-size:18px">File info</h2><dl class="info">
@@ -312,6 +313,7 @@ on(/^\/title\/(\w+)$/, async (m, q) => {
   $('#list').onclick = async (e) => { const r = await post('/api/list/' + it.id); const b = e.currentTarget; b.classList.toggle('on', r.inList); b.setAttribute('aria-pressed', r.inList); b.innerHTML = r.inList ? I.check(18) + 'In My List' : I.plus(18) + 'My List'; toast(r.inList ? 'Added to My List' : 'Removed from My List'); };
   $$('[data-rate]').forEach((b) => b.onclick = async () => { const r = await post('/api/rate/' + it.id, { r: +b.dataset.rate }); $$('[data-rate]').forEach((x) => { const onx = +x.dataset.rate === r.myRating; x.setAttribute('aria-pressed', onx); x.style.cssText = onx ? 'background:var(--accent);color:var(--on-accent);border-color:var(--accent)' : ''; }); toast(r.myRating === 2 ? 'Loved it — we’ll find more like this' : r.myRating ? 'Thanks, noted' : 'Rating removed'); });
   $('#watched').onclick = async () => { await post('/api/watched/' + it.id, { watched: true }); toast('Marked as watched'); route(); };
+  $('#refreshinfo')?.addEventListener('click', async () => { await post('/api/refresh/' + it.id); toast('Looking it up again…'); setTimeout(route, 4000); });
   $('#season')?.addEventListener('change', (e) => go(`/title/${it.id}?s=${e.target.value}`, true));
   $('#trailer')?.addEventListener('click', () => { dialog(`<video src="/trailer/${it.id}" controls autoplay style="width:100%;border-radius:10px;background:#000"></video><div class="row-h" style="justify-content:flex-end"><button class="btn" data-close>Close</button></div>`); });
 });
@@ -661,6 +663,13 @@ on(/^\/settings$/, async () => {
         <label class="field">Check for new files<select id="scanMinutes" class="input">${[[0, 'Only when I press Scan'], [15, 'Every 15 minutes'], [30, 'Every 30 minutes'], [60, 'Every hour'], [360, 'Every 6 hours'], [1440, 'Once a day']].map(([n, t]) => `<option value="${n}" ${+s.scanMinutes === n ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
         <button class="btn" id="scan" style="align-self:flex-end">Scan now</button></div>
     </section>
+    <section class="panel stack" style="gap:0"><h2 style="font-size:22px">Posters &amp; info from the web</h2>
+      ${sw('onlineMeta', s.onlineMeta !== false, 'Look up posters and details by title', 'Uses each movie or show\u2019s file or folder name. Rename a file to the right title (and year) and the poster updates on the next scan. Only titles are sent to iTunes, TVmaze, MyAnimeList (Jikan) or TMDB; nothing about you or your viewing.')}
+      <div class="row-h" style="padding-top:14px;border-top:1px solid var(--line);align-items:flex-end">
+        <label class="field" style="flex:1 1 300px">TMDB key (optional, for the best matches, backdrops and age ratings)<input id="tmdb" class="input" value="${esc(s.tmdbKey)}" placeholder="Paste your free TMDB API key or read access token" autocomplete="off"></label>
+        <button class="btn" id="savetmdb">Save key</button><button class="btn" id="refreshall">Refresh all info</button></div>
+      <p class="muted" style="margin:10px 0 0;font-size:13px">Your own <code>poster.jpg</code> and <code>.nfo</code> files always win over what\u2019s found online. Get a free key at themoviedb.org › Settings › API.</p>
+    </section>
     <section class="panel stack"><h2 style="font-size:22px">Live TV</h2><p class="muted" style="margin:0;font-size:14px">Paste the channel list (M3U) address from your TV tuner, e.g. <code>http://192.168.1.50/lineup.m3u</code> for an HDHomeRun. Live TV needs ffmpeg and plays with converted sound.</p>
       <div class="row-h"><input id="m3u" class="input" style="flex:1 1 320px" value="${esc(s.liveM3u)}" placeholder="http://…/lineup.m3u" aria-label="Live TV channel list address"><button class="btn" id="savem3u">Save</button></div></section>
     <section class="panel stack" style="gap:0"><div class="row-h"><h2 style="font-size:22px">Profiles &amp; parental controls</h2><span class="spacer"></span><a class="btn small" href="/profiles?manage=1">Manage profiles</a></div>
@@ -682,13 +691,15 @@ on(/^\/settings$/, async () => {
   });
   for (const id of ['maxConverting', 'scanMinutes']) $('#' + id)?.addEventListener('change', async (e) => { await api('/api/settings', { method: 'PUT', body: { [id]: +e.target.value } }); toast('Saved'); });
   $('#scan')?.addEventListener('click', async () => { await post('/api/scan'); toast('Scanning your folders…'); setTimeout(loadState, 3000); });
+  $('#savetmdb')?.addEventListener('click', async () => { await api('/api/settings', { method: 'PUT', body: { tmdbKey: $('#tmdb').value } }); toast('Saved. Looking titles up again with TMDB…'); });
+  $('#refreshall')?.addEventListener('click', async () => { await post('/api/refresh-all'); toast('Looking up every title again. Posters will update over the next few minutes.'); });
   $('#savem3u')?.addEventListener('click', async () => { await api('/api/settings', { method: 'PUT', body: { liveM3u: $('#m3u').value } }); toast('Saved. Channels appear in New & Hot.'); });
   const meters = async () => {
     const r = await api('/api/server').catch(() => null); const el = $('#srv'); if (!r || !el) return;
     const gb = (b) => (b / 1073741824).toFixed(1);
     const m = (name, val, pct) => `<div class="stack" style="gap:6px"><div class="row-h" style="justify-content:space-between;font-size:14px"><span>${name}</span><span class="muted">${val}</span></div><div class="meter"><i style="width:${Math.min(100, pct)}%"></i></div></div>`;
     el.innerHTML = `<h2 style="font-size:18px">Server right now</h2>${m('Processor', r.cpu + '%', r.cpu)}${m('Memory', `${gb(r.memUsed)} of ${gb(r.memTotal)} GB`, 100 * r.memUsed / r.memTotal)}
-      <p class="muted" style="margin:0;font-size:13px;line-height:1.5">Lumenflix itself is using ${Math.round(r.appMem / 1048576)} MB.<br>${r.streams} direct stream${r.streams === 1 ? '' : 's'} · ${r.converting.length ? r.converting.length + ' converting' : 'nothing being converted'}${r.queue.probe || r.queue.thumbs ? `<br>Reading new files: ${r.queue.probe + r.queue.thumbs} left` : ''}<br>${r.scanning ? 'Scanning now…' : 'Last scan ' + (r.lastScan ? new Date(r.lastScan).toLocaleTimeString() : '—')}</p>`;
+      <p class="muted" style="margin:0;font-size:13px;line-height:1.5">Lumenflix itself is using ${Math.round(r.appMem / 1048576)} MB.<br>${r.streams} direct stream${r.streams === 1 ? '' : 's'} · ${r.converting.length ? r.converting.length + ' converting' : 'nothing being converted'}${r.queue.probe || r.queue.thumbs ? `<br>Reading new files: ${r.queue.probe + r.queue.thumbs} left` : ''}${r.queue.online ? `<br>Looking up posters: ${r.queue.online} left` : ''}<br>${r.scanning ? 'Scanning now…' : 'Last scan ' + (r.lastScan ? new Date(r.lastScan).toLocaleTimeString() : '—')}</p>`;
   };
   meters(); const t = setInterval(meters, 5000); cleanups.push(() => clearInterval(t));
 });

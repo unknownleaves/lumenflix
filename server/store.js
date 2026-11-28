@@ -10,6 +10,7 @@ class Store {
     fs.mkdirSync(dir, { recursive: true });
     fs.mkdirSync(path.join(dir, 'cache', 'thumbs'), { recursive: true });
     fs.mkdirSync(path.join(dir, 'cache', 'subs'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'cache', 'art'), { recursive: true });
     this.timers = {};
     this.state = {
       settings: this.load('settings.json', {
@@ -19,6 +20,8 @@ class Store {
         maxConverting: 1,
         scanMinutes: 30,
         liveM3u: '',
+        onlineMeta: true,          // fetch posters + info from the web by title
+        tmdbKey: '',               // optional: better matches with a free TMDB key
         serverName: 'Lumenflix'
       }),
       profiles: this.load('profiles.json', []),
@@ -27,7 +30,8 @@ class Store {
       requests: this.load('requests.json', []),
       probes: this.load('probes.json', {}),       // fileKey -> probe info
       markers: this.load('markers.json', {}),     // showId|itemId -> {introStart, introEnd}
-      firstSeen: this.load('firstseen.json', {})  // relPath -> timestamp
+      firstSeen: this.load('firstseen.json', {}), // relPath -> timestamp
+      meta: this.load('meta.json', {})            // online lookups, keyed by type|title|year
     };
     this.save('settings');
   }

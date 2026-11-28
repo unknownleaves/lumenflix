@@ -32,8 +32,11 @@ Home Videos/
 Tips:
 - Lumenflix can work out the name and year from messy filenames like `Picnic.Weather.2022.1080p.WEB-DL.mkv`.
 - Subtitle files sit next to the video, for example `Movie.en.srt`, `Movie.es.sdh.srt` (`sdh`/`cc` = for deaf and hard of hearing) or `Movie.fr.forced.srt`. Subtitles inside MKV files work too.
-- Ratings such as `PG-13` or `TV-14` come from `.nfo` files. **Titles without a rating are hidden from kids and teen profiles.** Home videos are always visible.
+- Age ratings such as `PG-13` or `TV-14` come from `.nfo` files or the web lookup. TVmaze has no age ratings, so add a TMDB key if kids should see shows. **Titles without a rating are hidden from kids and teen profiles.** Home videos are always visible.
 - Trailers: put `Movie-trailer.mp4` or a `trailers` folder inside the movie's folder.
+- **Posters and details come from the web automatically.** Lumenflix looks up each movie and show by its file or folder name: movies on iTunes, shows on TVmaze, anime on MyAnimeList (Jikan). You don't need an account. Add a free **TMDB** key in Settings for the best matches, background pictures and age ratings.
+- **Wrong poster? Rename it.** Rename the file or folder to the real title and year, e.g. `Inception (2010)`. On the next scan, or after Settings › Scan now, Lumenflix looks it up again and the poster updates. Admins also get a **Refresh info** button on each title page.
+- Only titles are sent to those services. You can turn web lookups off in Settings. Your own `poster.jpg` and `.nfo` files always win over what's found online.
 - Free tools like **tinyMediaManager** can fetch posters, descriptions and ratings and save them as `.nfo` files in exactly this layout.
 
 ## 2. Install on your UGREEN NAS

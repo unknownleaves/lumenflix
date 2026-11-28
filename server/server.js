@@ -9,6 +9,7 @@ const { spawn } = require('child_process');
 const { Store } = require('./store');
 const { Library, id: hid } = require('./library');
 const { Catalog, maturity } = require('./catalog');
+const { Online } = require('./online');
 
 const PORT = +process.env.PORT || 8787;
 const DATA = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
@@ -27,6 +28,7 @@ function parseLibs() {
 const store = new Store(DATA);
 const lib = new Library(store, parseLibs(), log);
 const cat = new Catalog(lib, store);
+const online = new Online(store, lib, log);
 const active = { direct: new Set(), convert: new Map() };
 
 // ---------------- helpers ----------------
@@ -128,6 +130,7 @@ async function liveChannels() {
 // ---------------- requests fulfilled by new files ----------------
 const norm = (s) => String(s || '').toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]+/g, ' ').replace(/\b(the|a|an)\b/g, '').trim();
 lib.onScan = () => {
+  online.afterScan();
   const reqs = store.get('requests'); let changed = false;
   for (const r of reqs) {
     if (r.status === 'arrived') continue;
@@ -309,7 +312,8 @@ route('POST', '/api/markers/:id', async (req, res, { profile, params }) => {
   store.save('markers'); json(res, m[key] || {});
 });
 
-route('GET', '/api/settings', (req, res, { profile }) => { if (!isAdmin(profile)) return fail(res, 403, 'Admins only'); const { secret: _, ...s } = store.get('settings'); json(res, s); });
+const pubSettings = () => { const { secret: _, tmdbKey, ...s } = store.get('settings'); return { ...s, tmdbKey: tmdbKey ? '••••' + tmdbKey.slice(-4) : '' }; };
+route('GET', '/api/settings', (req, res, { profile }) => { if (!isAdmin(profile)) return fail(res, 403, 'Admins only'); json(res, pubSettings()); });
 route('PUT', '/api/settings', async (req, res, { profile }) => {
   if (!isAdmin(profile)) return fail(res, 403, 'Admins only');
   const b = await body(req); const s = store.get('settings');
@@ -318,8 +322,19 @@ route('PUT', '/api/settings', async (req, res, { profile }) => {
   if ('scanMinutes' in b) { s.scanMinutes = Math.max(0, Math.min(1440, +b.scanMinutes || 0)); schedule(); }
   if ('liveM3u' in b) { s.liveM3u = String(b.liveM3u || '').trim(); liveCache.at = 0; }
   if (b.serverName) s.serverName = String(b.serverName).slice(0, 40);
-  store.save('settings'); const { secret: _, ...out } = s; json(res, out);
+  if ('onlineMeta' in b) s.onlineMeta = !!b.onlineMeta;
+  if ('tmdbKey' in b && !String(b.tmdbKey).startsWith('••••')) s.tmdbKey = String(b.tmdbKey || '').trim().slice(0, 400);
+  store.save('settings');
+  if ('onlineMeta' in b || 'tmdbKey' in b) online.afterScan();
+  json(res, pubSettings());
 });
+route('POST', '/api/refresh/:id', (req, res, { profile, params }) => {
+  if (!isAdmin(profile)) return fail(res, 403, 'Admins only');
+  let it = lib.get(params.id); if (it?.type === 'episode') it = lib.get(it.showId);
+  if (!it || !['movie', 'show'].includes(it.type)) return fail(res, 404, 'Not found');
+  online.refresh(it); json(res, { ok: true });
+});
+route('POST', '/api/refresh-all', (req, res, { profile }) => { if (!isAdmin(profile)) return fail(res, 403, 'Admins only'); online.refreshAll(); json(res, { ok: true }); });
 route('POST', '/api/scan', (req, res, { profile }) => { if (!isAdmin(profile)) return fail(res, 403, 'Admins only'); setImmediate(() => lib.scan()); json(res, { ok: true }); });
 let cpuPrev = os.cpus().map((c) => c.times);
 route('GET', '/api/server', (req, res) => {
@@ -329,16 +344,18 @@ route('GET', '/api/server', (req, res) => {
   json(res, {
     cpu: total ? Math.round(100 * (1 - idle / total)) : 0, memUsed: os.totalmem() - os.freemem(), memTotal: os.totalmem(), appMem: process.memoryUsage().rss,
     streams: active.direct.size, converting: [...active.convert.values()].map((c) => (c.full ? 'full' : 'audio')),
-    queue: { probe: lib.probeQ.length, thumbs: lib.thumbQ.length }, items: lib.items.size, scanning: lib.scanning, lastScan: lib.lastScan
+    queue: { probe: lib.probeQ.length, thumbs: lib.thumbQ.length, online: online.q.length }, items: lib.items.size, scanning: lib.scanning, lastScan: lib.lastScan
   });
 });
 route('GET', '/api/live', async (req, res, { profile }) => json(res, profile.kids ? [] : (await liveChannels()).map((c, i) => ({ i, name: c.name, num: c.num, logo: c.logo }))));
 
 // media
 const canPlay = (profile, it) => it && cat.canSee(it.type === 'episode' ? lib.get(it.showId) || it : it, profile);
-route('GET', '/img/:id/:kind', (req, res, { profile, params }) => {
+route('GET', '/img/:id/:kind', async (req, res, { profile, params }) => {
   const it = lib.get(params.id); if (!it) return fail(res, 404, 'Not found');
-  const p = params.kind === 'poster' ? it.poster : params.kind === 'backdrop' ? it.backdrop : (it.thumb || (it.file ? lib.thumbPath(it) : null));
+  let p = params.kind === 'poster' ? it.poster : params.kind === 'backdrop' ? it.backdrop : it.thumb;
+  if (p && p.includes('#')) p = await online.ensureImage(p);   // web artwork: download once, then cached
+  if ((!p || !fs.existsSync(p)) && params.kind === 'thumb' && it.file) p = lib.thumbPath(it);
   if (!p || !fs.existsSync(p)) return fail(res, 404, 'No image');
   serveFile(req, res, p, null, { cache: 'private, max-age=86400' });
 });
