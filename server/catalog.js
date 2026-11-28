@@ -152,6 +152,8 @@ class Catalog {
     const entries = Object.entries(u.progress).sort((a, b) => b[1].updated - a[1].updated);
     for (const [id, p] of entries) {
       const it = this.lib.get(id); if (!it || !this.canSee(it, profile)) continue;
+      const gone = u.dismissed[it.showId || id];               // removed from the row, and not watched since
+      if (gone && gone >= p.updated) { if (it.showId) shows.add(it.showId); continue; }
       if (it.type === 'episode') {
         if (shows.has(it.showId)) continue; shows.add(it.showId);
         const show = this.lib.get(it.showId); const nu = show && this.nextUp(show, profile);

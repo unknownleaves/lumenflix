@@ -117,8 +117,31 @@ function topCard(i, n) {
   return `<a class="topcard" href="/title/${i.id}" aria-label="Number ${n}: ${esc(i.title)}"><span class="num" aria-hidden="true">${n}</span>
     <div class="poster" style="--c:${bg};--f:${fg}"><span class="ph-kind">${kindLabel(i)}</span><span class="ph-title">${esc(i.title)}</span>${imgTag(i.poster)}</div></a>`;
 }
+// Continue watching cards: an ✕ removes the title from the row (it comes back if you watch it again)
+function removable(card, i) {
+  const name = i.type === 'episode' ? i.showTitle : i.title;
+  return `<div class="cwcard" data-cw="${i.id}">${card}<button class="cwx" data-cwx="${i.id}" aria-label="Remove ${esc(name)} from Continue watching" title="Remove from Continue watching">${I.plus(18).replace('<svg', '<svg style="transform:rotate(45deg)"')}</button></div>`;
+}
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-cwx]'); if (!b) return;
+  e.preventDefault(); e.stopPropagation();
+  const id = b.dataset.cwx; const card = b.closest('.cwcard'); const sec = card.closest('.rowsec');
+  try { await post(`/api/continue/${id}/remove`); } catch (err) { return toast(err.message); }
+  const next = card.nextElementSibling || card.previousElementSibling;
+  card.remove();
+  if (sec && !sec.querySelector('.cwcard')) sec.remove();
+  (next?.querySelector('[data-cwx]') || document.querySelector('.scroller a'))?.focus?.();
+  undoToast('Removed from Continue watching', async () => { await post(`/api/continue/${id}/restore`); route(); });
+});
+function undoToast(msg, undo) {
+  let t = $('.toast'); if (!t) { t = document.createElement('div'); t.className = 'toast'; t.setAttribute('role', 'status'); document.body.append(t); }
+  t.innerHTML = `${esc(msg)} <button class="btn small" style="margin-left:10px;min-height:32px">Undo</button>`;
+  $('button', t).onclick = () => { t.remove(); undo(); };
+  clearTimeout(toastT); toastT = setTimeout(() => t.remove(), 6000);
+}
 function row(r) {
-  const items = r.kind === 'wide' ? r.items.map((i) => wideCard(i, r.id === 'home' ? {} : {})).join('') : r.kind === 'top' ? r.items.map((i, n) => topCard(i, n + 1)).join('') : r.items.map((i) => posterCard(i)).join('');
+  const cw = /^(continue|c|lh-continue)$/.test(r.id);
+  const items = r.kind === 'wide' ? r.items.map((i) => cw ? removable(wideCard(i), i) : wideCard(i)).join('') : r.kind === 'top' ? r.items.map((i, n) => topCard(i, n + 1)).join('') : r.items.map((i) => posterCard(i)).join('');
   const more = r.id.startsWith('lib:') ? '/library/' + encodeURIComponent(r.id.slice(4)) : { shows: '/shows', movies: '/movies', home: '/home-videos', list: '/my', continue: '/my', recent: '/new' }[r.id];
   return `<section class="rowsec" aria-label="${esc(r.title)}"><div class="rowhead"><h2>${esc(r.title)}</h2>${more ? `<a href="${more}">See all</a>` : ''}</div><div class="scroller">${items}</div></section>`;
 }

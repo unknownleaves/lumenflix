@@ -58,7 +58,7 @@ class Store {
     const ud = this.state.userdata;
     if (!ud[pid]) ud[pid] = {};
     const u = ud[pid];
-    u.progress ??= {}; u.list ??= []; u.ratings ??= {}; u.moments ??= []; u.reminders ??= []; u.prefs ??= { autoplayNext: true };
+    u.progress ??= {}; u.list ??= []; u.ratings ??= {}; u.moments ??= []; u.reminders ??= []; u.prefs ??= { autoplayNext: true }; u.dismissed ??= {};
     return u;
   }
   touchUser() { this.save('userdata'); }

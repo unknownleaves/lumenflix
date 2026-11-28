@@ -243,3 +243,13 @@ dl.info dt{color:var(--muted)}dl.info dd{margin:0;overflow-wrap:anywhere}
 
 /* anything marked hidden stays hidden, whatever its display style */
 [hidden]{display:none!important}
+
+/* Continue watching: remove (✕) button on each card */
+.cwcard{position:relative;flex:0 0 300px;display:flex;min-width:0}
+.cwcard>.wide{flex:1 1 auto}
+.cwx{position:absolute;top:8px;right:8px;width:36px;height:36px;border-radius:18px;border:none;background:rgba(12,12,14,.78);color:#fff;display:flex;align-items:center;justify-content:center;cursor:pointer;opacity:0;transition:opacity .15s}
+.cwcard:hover .cwx,.cwcard:focus-within .cwx,.cwx:focus-visible{opacity:1}
+.cwx:hover{background:#000}
+@media (hover:none){.cwx{opacity:1}}
+.lite .cwx{opacity:1}
+@media (max-width:760px){.cwcard{flex-basis:230px}}

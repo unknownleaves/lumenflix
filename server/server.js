@@ -248,6 +248,15 @@ route('POST', '/api/watched/:id', async (req, res, { profile, params }) => {
   for (const x of ids) { if (b.watched === false) delete u.progress[x]; else u.progress[x] = { pos: 0, dur: lib.get(x).probe?.dur || 0, done: true, updated: Date.now() }; }
   store.touchUser(); json(res, { ok: true });
 });
+route('POST', '/api/continue/:id/remove', (req, res, { profile, params }) => {
+  const it = lib.get(params.id); if (!it) return fail(res, 404, 'Not found');
+  const u = store.user(profile.id); const key = it.showId || it.id;
+  u.dismissed[key] = Date.now(); store.touchUser(); json(res, { ok: true, key });
+});
+route('POST', '/api/continue/:id/restore', (req, res, { profile, params }) => {
+  const it = lib.get(params.id); if (!it) return fail(res, 404, 'Not found');
+  const u = store.user(profile.id); delete u.dismissed[it.showId || it.id]; store.touchUser(); json(res, { ok: true });
+});
 route('POST', '/api/list/:id', (req, res, { profile, params }) => {
   const u = store.user(profile.id); const i = u.list.indexOf(params.id);
   if (i > -1) u.list.splice(i, 1); else if (lib.get(params.id)) u.list.unshift(params.id);
