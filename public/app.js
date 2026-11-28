@@ -146,6 +146,32 @@ function row(r) {
   return `<section class="rowsec" aria-label="${esc(r.title)}"><div class="rowhead"><h2>${esc(r.title)}</h2>${more ? `<a href="${more}">See all</a>` : ''}</div><div class="scroller">${items}</div></section>`;
 }
 
+// ---------- row arrows: ‹ › on each side of a scrolling row ----------
+function enhanceScrollers(root = document) {
+  for (const sc of root.querySelectorAll('.scroller:not([data-arrows])')) {
+    sc.dataset.arrows = '1';
+    const wrap = document.createElement('div'); wrap.className = 'rowwrap';
+    sc.before(wrap); wrap.append(sc);
+    for (const dir of ['left', 'right']) {
+      const b = document.createElement('button');
+      b.className = `rowarrow ${dir}`; b.type = 'button'; b.tabIndex = -1;   // remote/keyboard users move with arrow keys instead
+      b.setAttribute('aria-label', dir === 'left' ? 'Scroll row left' : 'Scroll row right');
+      b.innerHTML = dir === 'left' ? I.back(30) : I.back(30).replace('<svg', '<svg style="transform:scaleX(-1)"');
+      b.onclick = () => sc.scrollBy({ left: (dir === 'left' ? -1 : 1) * Math.max(200, sc.clientWidth * 0.85), behavior: S.lite ? 'auto' : 'smooth' });
+      wrap.append(b);
+    }
+    const update = () => {
+      const max = sc.scrollWidth - sc.clientWidth - 10;
+      wrap.querySelector('.rowarrow.left').hidden = sc.scrollLeft <= 10;
+      wrap.querySelector('.rowarrow.right').hidden = sc.scrollLeft >= max;
+    };
+    sc.addEventListener('scroll', update, { passive: true });
+    requestAnimationFrame(update);
+  }
+}
+new MutationObserver(() => enhanceScrollers(app)).observe(app, { childList: true, subtree: true });
+window.addEventListener('resize', () => $$('.scroller').forEach((sc) => sc.dispatchEvent(new Event('scroll'))));
+
 // ---------- layout ----------
 const BUILTIN = ['movies', 'tv shows', 'tv', 'shows', 'home videos', 'home'];
 const ownLibs = () => (S.server.libraries || []).filter((l) => !BUILTIN.includes(l.name.toLowerCase()) && l.count);
