@@ -262,4 +262,5 @@ dl.info dt{color:var(--muted)}dl.info dd{margin:0;overflow-wrap:anywhere}
 .rowwrap:hover .rowarrow,.rowarrow:focus-visible{opacity:1}
 .rowarrow:hover svg{transform-origin:center;scale:1.2}
 .lite .rowarrow{background:rgba(12,12,14,.85)}
-@media (hover:none),(max-width:760px){.rowarrow{display:none}}
+@media (hover:none) and (pointer:coarse){.rowarrow{display:none}}
+@media (max-width:760px){.rowarrow{width:40px;bottom:30px}}
