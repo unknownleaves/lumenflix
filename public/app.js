@@ -51,6 +51,7 @@ const I = {
   rew: (s) => sv('<path d="M4 12a8 8 0 108-8H8"/><path d="M10 1L7 4l3 3"/>', s),
   fwd: (s) => sv('<path d="M20 12a8 8 0 11-8-8h4"/><path d="M14 1l3 3-3 3"/>', s),
   mark: (s) => sv('<path d="M6 3h12v18l-6-4-6 4z"/>', s),
+  repeat: (s) => sv('<path d="M17 2l4 4-4 4"/><path d="M3 11V9a3 3 0 013-3h15"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a3 3 0 01-3 3H3"/>', s),
   glasses: (s) => sv('<path d="M2 12h3m14 0h3M5 9h5a2 2 0 012 2v2a3 3 0 01-3 3H8a3 3 0 01-3-3zm14 0h-5a2 2 0 00-2 2v2a3 3 0 003 3h1a3 3 0 003-3z"/>', s),
   headset: (s) => sv('<path d="M3 9a2 2 0 012-2h14a2 2 0 012 2v6a2 2 0 01-2 2h-4l-2-3h-2l-2 3H5a2 2 0 01-2-2z"/>', s),
   lock: (s) => sv('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 018 0v4"/>', s),
@@ -441,7 +442,7 @@ on(/^\/live\/(\d+)$/, async (m) => { cleanup(); const ch = (await api('/api/live
 function mountPlayer(it, startT) {
   document.title = `${it.type === 'episode' ? it.showTitle : it.title} · Lumenflix`;
   const plan = it.playback || { mode: 'direct' };
-  const P = { mode: plan.mode === 'convert' ? 'convert' : plan.mode === 'remux' ? 'remux' : plan.mode === 'live' ? 'live' : 'direct', audio: 0, offset: 0, sub: null, speed: 1, ended: false, upnextShown: false };
+  const P = { repeat: 'off', mode: plan.mode === 'convert' ? 'convert' : plan.mode === 'remux' ? 'remux' : plan.mode === 'live' ? 'live' : 'direct', audio: 0, offset: 0, sub: null, speed: 1, ended: false, upnextShown: false };
   const dur = () => it.duration || (P.mode === 'direct' && isFinite(v.duration) ? v.duration : 0);
   const now = () => P.offset + (v.currentTime || 0);
   const title = it.type === 'episode' ? it.showTitle : it.title;
@@ -464,7 +465,7 @@ function mountPlayer(it, startT) {
           ${it.live ? '' : `<button class="pib" id="prew" aria-label="Back 10 seconds">${I.rew(26)}</button><button class="pib" id="pfwd" aria-label="Forward 10 seconds">${I.fwd(26)}</button>`}
           <button class="pib" id="pmute" aria-label="Mute">${I.vol(26)}</button>
           <span class="spacer"></span>
-          ${it.live ? '' : `<button class="ppill hide-phone" id="pmoment">${I.mark(18)}Save moment</button><button class="ppill" id="pspeed" aria-label="Playback speed">1×</button>`}
+          ${it.live ? '' : `<button class="ppill hide-phone" id="pmoment">${I.mark(18)}Save moment</button><button class="ppill" id="prepeat" aria-label="Repeat: off" title="Repeat: off › once › always">${I.repeat(18)}<span>Repeat</span></button><button class="ppill" id="pspeed" aria-label="Playback speed">1×</button>`}
           ${it.type === 'episode' ? `<button class="pib" id="peps" aria-label="${it.private ? 'All videos in this folder' : 'Episodes'}">${I.eps(26)}</button>` : ''}
           ${it.live ? '' : `<button class="pib" id="pcc" aria-label="Audio and subtitles">${I.cc(26)}</button>`}
           ${it.nextEpisode ? `<button class="pib" id="pnext" aria-label="${it.private ? 'Next video' : 'Next episode'}">${I.next(26)}</button>` : ''}
@@ -607,9 +608,27 @@ function mountPlayer(it, startT) {
     report(false);
     const intro = it.intro; const sk = $('#skip');
     if (sk) sk.hidden = !(intro && intro.introEnd > intro.introStart && t >= intro.introStart && t < intro.introEnd - 1);
-    if (it.nextEpisode && d && d - t < 25 && !P.upnextShown) showUpNext();
+    if (it.nextEpisode && d && d - t < 25 && !P.upnextShown && P.repeat === 'off') showUpNext();
   });
-  v.addEventListener('ended', () => { P.ended = true; report(true); if (it.nextEpisode) showUpNext(true); });
+  v.addEventListener('ended', () => {
+    P.ended = true; report(true);
+    if (P.repeat !== 'off') {
+      if (P.repeat === 'once') setRepeat('off');
+      toast(P.repeat === 'loop' ? 'Playing again (repeat always)' : 'Playing one more time');
+      if (P.mode === 'direct') { v.currentTime = 0; v.play().catch(() => {}); } else load(0);
+      return;
+    }
+    if (it.nextEpisode) showUpNext(true);
+  });
+  // Repeat: off → once (one more time) → always (loop)
+  function setRepeat(r) {
+    P.repeat = r; const b = $('#prepeat'); if (!b) return;
+    const label = { off: 'Repeat', once: 'Repeat once', loop: 'Repeat always' }[r];
+    $('span', b).textContent = label; b.classList.toggle('on', r !== 'off');
+    b.setAttribute('aria-label', 'Repeat: ' + { off: 'off', once: 'once', loop: 'always' }[r]);
+    b.style.cssText = r !== 'off' ? 'border-color:var(--accent);color:var(--accent)' : '';
+  }
+  if ($('#prepeat')) $('#prepeat').onclick = () => { const n = { off: 'once', once: 'loop', loop: 'off' }[P.repeat]; setRepeat(n); toast({ off: 'Repeat off', once: 'Will play one more time', loop: 'Will repeat until you turn it off' }[n]); if (n !== 'off') { clearInterval(countdown); const u = $('#upnext'); if (u) u.hidden = true; } };
   let countdown;
   function showUpNext(atEnd) {
     P.upnextShown = true; const n = it.nextEpisode; const box = $('#upnext');
