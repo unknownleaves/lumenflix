@@ -100,9 +100,9 @@ function wideCard(i, opts = {}) {
   const [bg, fg] = pal(i.showId || i.id);
   const p = i.progress; const pct = p && p.dur && !p.done ? Math.min(100, 100 * p.pos / p.dur) : 0;
   const name = i.type === 'episode' ? i.showTitle : i.title;
-  const sub = i.type === 'episode' ? `${epCode(i)} · ${i.title}` : i.type === 'video' ? i.album : i.type === 'show' ? `${i.episodeCount} video${i.episodeCount === 1 ? '' : 's'}` : i.year;
+  const sub = i.type === 'episode' ? (i.private ? `${i.showTitle} · ${i.title}` : `${epCode(i)} · ${i.title}`) : i.type === 'video' ? i.album : i.type === 'show' ? `${i.episodeCount} video${i.episodeCount === 1 ? '' : 's'}` : i.year;
   const left = p && p.dur && !p.done ? `${Math.max(1, Math.round((p.dur - p.pos) / 60))}m left` : fmtRun(i.runtime);
-  const href = opts.href || `/watch/${i.id}`;
+  const href = opts.href || (i.type === 'show' ? `/title/${i.id}` : `/watch/${i.id}`);
   return `<a class="wide" href="${href}" aria-label="${esc(name)} ${esc(sub || '')}">
     <div class="thumb" style="--c:${bg};--f:${fg}"><span class="ph-title">${esc(name)}</span>${imgTag(i.thumb || i.backdrop)}
     ${pct ? `<div class="bar"><i style="width:${pct}%"></i></div>` : ''}</div>
@@ -267,9 +267,19 @@ on(/^\/(shows|movies|home-videos|library\/[^/]+)$/, async (m, q) => {
   const framed = libInfo?.type === 'private';
   render(loading(), '/' + m[1], title);
   const genre = q.get('genre') || '', sort = q.get('sort') || 'added';
-  const d = await api(libName ? `/api/browse?lib=${encodeURIComponent(libName)}&genre=${encodeURIComponent(genre)}&sort=${sort}` : `/api/browse?type=${type}&genre=${encodeURIComponent(genre)}&sort=${sort}`);
+  const [d, lh] = await Promise.all([
+    api(libName ? `/api/browse?lib=${encodeURIComponent(libName)}&genre=${encodeURIComponent(genre)}&sort=${sort}` : `/api/browse?type=${type}&genre=${encodeURIComponent(genre)}&sort=${sort}`),
+    libName ? api(`/api/libhome?lib=${encodeURIComponent(libName)}`) : null]);
+  const hero = lh?.hero;
+  const heroImg = hero && !S.lite ? (hero.backdrop || (hero.private ? hero.thumb : null)) : null;
+  const dash = lh ? `${hero ? `<section class="hero" aria-label="Featured in ${esc(title)}"><div class="copy"><span class="eyebrow">${esc(title)}</span><h1>${esc(hero.title)}</h1>
+      <div class="meta">${(hero.private ? [`${hero.episodeCount} video${hero.episodeCount === 1 ? '' : 's'}`] : [hero.year, hero.type === 'show' ? `${hero.seasonCount} season${hero.seasonCount > 1 ? 's' : ''}` : fmtRun(hero.runtime), hero.genres.slice(0, 2).join(', ')]).filter(Boolean).map((x) => `<span>${esc(x)}</span>`).join('<span>·</span>')}</div>
+      ${lh.heroPlot ? `<p>${esc(lh.heroPlot)}</p>` : ''}
+      <div class="row-h"><a class="btn primary" href="/title/${hero.id}?play=1">${I.play()}Play</a><a class="btn" href="/title/${hero.id}">${hero.private ? 'Open folder' : 'Details'}</a></div></div>
+      <div class="art" style="--tint:${pal(hero.id)[0]};${heroImg ? `background-image:url('${heroImg}')` : ''}"></div></section>` : ''}
+    ${lh.rows.filter((r) => r.items.length).map((r) => row({ ...r, id: 'lh-' + r.id })).join('')}` : '';
   const link = (g, s) => `/${m[1]}?${new URLSearchParams({ ...(g ? { genre: g } : {}), sort: s })}`;
-  render(`<div class="wrap"><div class="row-h"><h1 style="font-size:36px">${title}</h1><span class="spacer"></span>
+  render(`<div class="wrap">${dash}<div class="row-h"><${lh ? 'h2' : 'h1'} style="font-size:${lh ? 28 : 36}px">${lh ? 'All in ' + esc(title) : title}</${lh ? 'h2' : 'h1'}><span class="spacer"></span>
     <label class="field" style="flex-direction:row;align-items:center;gap:10px">Sort<select id="sort" class="input"><option value="added" ${sort === 'added' ? 'selected' : ''}>Recently added</option><option value="az" ${sort === 'az' ? 'selected' : ''}>A–Z</option><option value="year" ${sort === 'year' ? 'selected' : ''}>Newest year</option></select></label></div>
     ${d.genres.length > 1 ? `<div class="row-h">${['', ...d.genres].map((g) => `<a class="chip ${g === genre ? 'on' : ''}" style="display:inline-flex;align-items:center" href="${link(g, sort)}">${esc(g || 'All')}</a>`).join('')}</div>` : ''}
     ${d.items.length ? `<div class="grid" ${framed ? 'style="grid-template-columns:repeat(auto-fill,minmax(260px,1fr))"' : ''}>${d.items.map((i) => framed ? wideCard(i, { href: '/title/' + i.id }) : type === 'video' ? wideCard(i) : posterCard(i)).join('')}</div>` : `<div class="empty">Nothing here yet.</div>`}</div>`, '/' + m[1], title);

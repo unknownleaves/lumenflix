@@ -186,6 +186,27 @@ class Catalog {
 
   // Libraries with their own names (e.g. "Anime", "Mystery") get their own section and stay out of the Movies/Shows tabs.
   isOwnSection(i) { return !BUILTIN.has(String(i.lib || '').toLowerCase()); }
+  // A library's own dashboard (its tab's home page): only that library's content.
+  libHome(profile, libName) {
+    const top = this.top10(), u = this.store.user(profile.id);
+    const P = (i) => this.pub(i, profile, top);
+    const inLib = (i) => i && i.lib === libName && this.canSee(i.type === 'episode' ? this.lib.get(i.showId) || i : i, profile);
+    const titles = this.titles(profile).filter((i) => i.lib === libName).sort((a, b) => b.added - a.added);
+    const rows = [];
+    const cw = this.continueWatching(profile).map((id) => this.lib.get(id)).filter(inLib);
+    if (cw.length) rows.push({ id: 'continue', title: 'Continue watching', kind: 'wide', items: cw.map(P) });
+    const eps = this.lib.all().filter((i) => i.file && inLib(i) && (i.type === 'episode' || i.type === 'video')).sort((a, b) => b.added - a.added).slice(0, 20);
+    if (eps.length && titles.some((t) => t.type === 'show')) rows.push({ id: 'newest', title: 'Newest videos', kind: 'wide', items: eps.map(P) });
+    if (titles.length) rows.push({ id: 'recent', title: 'Recently added', kind: titles[0].private || titles[0].type === 'video' ? 'wide' : undefined, link: true, items: titles.slice(0, 20).map(P) });
+    const list = u.list.map((id) => this.lib.get(id)).filter(inLib);
+    if (list.length) rows.push({ id: 'list', title: 'My List', kind: list[0].private ? 'wide' : undefined, link: true, items: list.map(P) });
+    const done = Object.entries(u.progress).filter(([, p]) => p.done).sort((a, b) => b[1].updated - a[1].updated).map(([id]) => this.lib.get(id)).filter(inLib);
+    const seen = new Set(); const rewatch = [];
+    for (const e of done) { const k = e.showId || e.id; if (!seen.has(k)) { seen.add(k); rewatch.push(this.lib.get(k)); } }
+    if (rewatch.length) rows.push({ id: 'watched', title: 'Watched recently', kind: rewatch[0]?.private ? 'wide' : undefined, link: true, items: rewatch.filter(Boolean).slice(0, 20).map(P) });
+    const hero = titles.find((t) => t.backdrop) || titles[0];
+    return { hero: hero ? P(hero) : null, heroPlot: hero?.plot || '', rows, count: titles.length };
+  }
   browse(profile, type, genre, sort, lib) {
     let t = this.titles(profile).filter((i) => lib ? i.lib === lib : (!type || i.type === type) && !this.isOwnSection(i));
     if (genre) t = t.filter((i) => i.genres?.includes(genre));

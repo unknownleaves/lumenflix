@@ -56,6 +56,7 @@ Here "Mystery" is the tab name, `movies` is the kind of content, and `/media/lov
 - **Folders only.** Each folder becomes one title, and every video inside it, including in subfolders, is listed under it. Loose videos sitting directly in the library folder are ignored.
 - **Only in its own tab.** It never appears on the home page, in Continue watching, Top 10, New & Hot, Clips, search or "More like this".
 - **Pictures come from the videos themselves.** Thumbnails are cut from a frame when you browse, kept only in memory, and never written to the NAS or cached by the browser. Nothing is looked up online.
+- **Its own home page.** The tab opens on a dashboard just for that section: a featured folder, then Continue watching, Newest videos, Recently added, My List and Watched recently, then the full list. Every named section, such as Anime, gets one too.
 - Videos are listed in file-name order (`clip 2` comes before `clip 10`).
 - Hidden from kids profiles. For playback, Lumenflix still remembers each video's length and where you stopped.
 

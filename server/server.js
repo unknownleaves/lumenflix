@@ -202,6 +202,7 @@ route('GET', '/api/home', (req, res, { profile }) => {
   h.notices = store.get('requests').filter((r) => r.status === 'arrived' && u.reminders.includes(r.id)).map((r) => ({ id: r.id, title: r.title, itemId: r.itemId }));
   json(res, h);
 });
+route('GET', '/api/libhome', (req, res, { profile, q }) => json(res, cat.libHome(profile, q.get('lib'))));
 route('GET', '/api/browse', (req, res, { profile, q }) => json(res, cat.browse(profile, q.get('type'), q.get('genre'), q.get('sort'), q.get('lib'))));
 route('GET', '/api/item/:id', (req, res, { profile, params }) => {
   const it = lib.get(params.id); if (!it) return fail(res, 404, 'Not found');
