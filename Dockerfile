@@ -2,13 +2,14 @@
 # To build without ffmpeg (direct play only, smallest possible): docker build --build-arg WITH_FFMPEG=0 .
 FROM node:22-alpine
 ARG WITH_FFMPEG=1
-RUN if [ "$WITH_FFMPEG" = "1" ]; then apk add --no-cache ffmpeg; fi
+RUN apk add --no-cache openssl && if [ "$WITH_FFMPEG" = "1" ]; then apk add --no-cache ffmpeg; fi
 WORKDIR /app
 COPY server ./server
 COPY public ./public
 COPY package.json ./
-ENV NODE_ENV=production PORT=8787 DATA_DIR=/data MEDIA_DIR=/media
-EXPOSE 8787
+ENV NODE_ENV=production PORT=8787 HTTPS_PORT=8443 DATA_DIR=/data MEDIA_DIR=/media
+# 8787 = normal address · 8443 = secure address (needed for VR headsets and phone motion)
+EXPOSE 8787 8443
 VOLUME ["/data"]
 HEALTHCHECK --interval=60s --timeout=5s --start-period=20s CMD wget -qO- http://127.0.0.1:8787/api/state >/dev/null || exit 1
 # Cap Node's memory use; Lumenflix normally sits around 60-90 MB.

@@ -305,7 +305,16 @@ class Library {
           p.dur = +j.format.duration || 0;
           for (const s of j.streams) {
             const tg = s.tags || {};
-            if (s.codec_type === 'video' && !p.v && s.disposition?.attached_pic !== 1) p.v = { codec: s.codec_name, w: s.width, h: s.height, hdr: /smpte2084|arib-std-b67/.test(s.color_transfer || '') };
+            if (s.codec_type === 'video' && !p.v && s.disposition?.attached_pic !== 1) {
+              p.v = { codec: s.codec_name, w: s.width, h: s.height, hdr: /smpte2084|arib-std-b67/.test(s.color_transfer || '') };
+              // VR / 3D metadata written by cameras and editors (spherical video, stereo 3D, MKV StereoMode)
+              for (const sd of s.side_data_list || []) {
+                if (/spherical/i.test(sd.side_data_type || '')) { const pr = String(sd.projection || '').toLowerCase(); p.v.spherical = pr.includes('fisheye') ? 'fisheye180' : pr.includes('tiled') || (+sd.bound_left || +sd.bound_right) ? 'equi180' : pr.includes('equirect') ? 'equi360' : null; }
+                if (/stereo ?3d/i.test(sd.side_data_type || '')) { const ty = String(sd.type || '').toLowerCase(); p.v.stereo = ty.includes('side') ? 'sbs' : ty.includes('top') ? 'tb' : null; }
+              }
+              const sm = String(tg.stereo_mode || tg.STEREO_MODE || '').toLowerCase();
+              if (!p.v.stereo && sm) p.v.stereo = /left_right|right_left|side/.test(sm) ? 'sbs' : /top_bottom|bottom_top/.test(sm) ? 'tb' : null;
+            }
             if (s.codec_type === 'audio') p.a.push({ codec: s.codec_name, ch: s.channels, lang: tg.language || 'und', title: tg.title || '', ad: /descri/i.test(tg.title || '') || s.disposition?.visual_impaired === 1 });
             if (s.codec_type === 'subtitle') p.s.push({ codec: s.codec_name, lang: tg.language || 'und', title: tg.title || '', text: ['subrip', 'ass', 'ssa', 'mov_text', 'webvtt', 'text'].includes(s.codec_name), sdh: /sdh|hearing/i.test(tg.title || '') || s.disposition?.hearing_impaired === 1, forced: s.disposition?.forced === 1 });
           }

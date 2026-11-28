@@ -106,6 +106,21 @@ You need a UGREEN NAS that runs **UGOS Pro** (the DXP series). GitHub builds the
 | Downloads | Partly: Downloads saves the original file to your device so it plays offline in your phone's player. Netflix-style in-app offline playback isn't possible from a website. |
 | Ads, games, live voting | Left out. They don't fit a private family server. |
 
+## Zoom, 3D and VR
+
+Lumenflix uses the renderer from **[Lumen VR Player](https://github.com/unknownleaves/lumen-vr-player)** (MIT, in `public/vr/`). It only loads when a video needs it, so normal playback stays as light as before.
+
+- **Zoom any video:** scroll, pinch, or press `+` / `−`. Drag to move around the zoomed picture. Press `0` or tap the `150% ✕` chip to go back.
+- **VR videos** (360°, 180°/VR180, 180° fisheye, flat or 3D): drag to look around and scroll or pinch to zoom. On a phone, use **Look by moving the phone**. Press `R` to recenter.
+- **3D movies** (side-by-side or top-bottom, full or half). Choose how to show them in the player's **glasses button** › *Show 3D as*:
+  - **One picture (2D)** for an ordinary screen.
+  - **Red/cyan 3D glasses** (anaglyph).
+  - **3D TV**: sends the side-by-side picture straight to the TV. Then switch the TV's 3D mode to side-by-side.
+- **VR headsets** (Meta Quest, Pico…): open the **secure address** `https://YOUR-NAS-IP:8443` in the headset's browser. The first time, accept the certificate warning (*Advanced → Proceed*). Open a video and press **VR headset** (or `V`). VR videos surround you, and 3D or ordinary movies play on a big virtual cinema screen. Trigger = play/pause, grip = recenter.
+- **Detection:** the type is worked out from file-name tags (`_360`, `_180_LR`, `VR180`, `_TB`, `3D HSBS`, `fisheye`…) or from the video's own VR metadata. If it guesses wrong, pick the right type in the glasses menu and choose **Remember for this video**. Title pages show a badge such as `180° VR 3D`.
+- **Sharper picture** (glasses menu) turns on GPU upscaling and sharpening. It runs on the viewing device, not the NAS.
+- Browsers only allow headsets and phone motion on secure pages, which is why the second address exists. Lumenflix makes its own certificate the first time it starts and keeps it in the data folder.
+
 ## Staying light
 
 - **Direct play first.** The browser receives the file as-is, so the NAS only reads from disk.

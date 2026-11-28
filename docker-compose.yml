@@ -10,6 +10,7 @@ services:
     init: true
     ports:
       - "8787:8787"            # open http://<your-nas-ip>:8787
+      - "8443:8443"            # secure address for VR headsets & phone motion: https://<your-nas-ip>:8443
     environment:
       - TZ=Atlantic/Bermuda
       # Optional: ask for a password before anything loads (useful if you open it to the internet)

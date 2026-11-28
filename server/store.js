@@ -31,7 +31,8 @@ class Store {
       probes: this.load('probes.json', {}),       // fileKey -> probe info
       markers: this.load('markers.json', {}),     // showId|itemId -> {introStart, introEnd}
       firstSeen: this.load('firstseen.json', {}), // relPath -> timestamp
-      meta: this.load('meta.json', {})            // online lookups, keyed by type|title|year
+      meta: this.load('meta.json', {}),           // online lookups, keyed by type|title|year
+      formats: this.load('formats.json', {})      // VR/3D format chosen for a video: itemId -> {projection, stereo, swap}
     };
     this.save('settings');
   }

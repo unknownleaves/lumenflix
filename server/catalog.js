@@ -91,10 +91,23 @@ class Catalog {
         ...item.subs.map((s, i) => ({ key: `f${i}`, lang: langName(s.lang), sdh: s.sdh, forced: s.forced })),
         ...(p.s || []).map((s, i) => ({ s, i })).filter((x) => x.s.text).map((x) => ({ key: `e${x.i}`, lang: langName(x.s.lang), sdh: x.s.sdh, forced: x.s.forced, embedded: true }))
       ],
-      playback: this.playbackPlan(item)
+      playback: this.playbackPlan(item),
+      vr: this.vrInfo(item)
     };
   }
   // Decide how to play: 'direct' (zero server work), 'remux' (audio converted), 'convert' (full, expensive)
+  // VR / 3D: what the player needs to pick the right view. Mirrors lumen-vr-player's detectFormat tags.
+  vrInfo(item) {
+    const saved = this.store.get('formats')[item.id] || null;
+    const name = require('path').basename(item.file.path);
+    const t = name.toLowerCase().replace(/\.[a-z0-9]+$/, '').split(/[^a-z0-9]+/).filter(Boolean);
+    const has = (...x) => x.some((k) => t.includes(k));
+    const v = item.probe?.v || {};
+    let proj = saved?.projection || (has('fisheye', 'fe', 'fisheye180', 'mkx200', 'mkx220', 'rf52') ? 'fisheye180' : has('180', 'vr180', '180x180', 'equi180') ? 'equi180' : has('360', 'vr360', '360x180', 'equi360', 'equirect', 'equirectangular', 'mono360') ? 'equi360' : v.spherical || 'flat');
+    const st = saved?.stereo || (has('sbs', 'lr', '3dh', 'hsbs', 'fsbs', 'rl') ? 'sbs' : has('tb', 'ou', 'tab', '3dv', 'htb', 'hou', 'overunder', 'topbottom') ? 'tb' : v.stereo || ((proj === 'equi180' || proj === 'fisheye180') ? 'sbs' : 'mono'));
+    const label = proj === 'flat' ? (st === 'mono' ? '' : '3D') : ({ equi360: '360°', equi180: '180°', fisheye180: '180°' }[proj] + ' VR' + (st !== 'mono' ? ' 3D' : ''));
+    return { fileName: name, meta: { spherical: v.spherical || null, stereo: v.stereo || null }, saved, label };
+  }
   playbackPlan(item) {
     const s = this.store.get('settings'); const p = item.probe;
     const ext = item.file.ext;

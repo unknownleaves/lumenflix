@@ -5,7 +5,8 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
+const https = require('https');
 const { Store } = require('./store');
 const { Library, id: hid } = require('./library');
 const { Catalog, maturity } = require('./catalog');
@@ -15,6 +16,7 @@ const PORT = +process.env.PORT || 8787;
 const DATA = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
 const PUBLIC = path.join(__dirname, '..', 'public');
 const PASSWORD = process.env.LUMENFLIX_PASSWORD || '';
+const HTTPS_PORT = +(process.env.HTTPS_PORT ?? 8443); // secure address: needed for VR headsets and phone motion
 const log = (...a) => console.log(new Date().toISOString().slice(0, 19), ...a);
 
 // LIBRARIES="Movies=movies:/media/movies;TV Shows=tv:/media/tv;Home Videos=home:/media/home"
@@ -149,7 +151,7 @@ route('GET', '/api/state', (req, res, { profile }) => json(res, {
   serverName: store.get('settings').serverName, profiles: store.get('profiles').map(pubProfile), profile: profile ? pubProfile(profile) : null,
   prefs: profile ? store.user(profile.id).prefs : null, hasFfmpeg: lib.hasFfmpeg, scanning: lib.scanning, lastScan: lib.lastScan,
   libraries: lib.libs.map((l) => ({ name: l.name, type: l.type, path: l.path, ok: fs.existsSync(l.path), count: lib.all().filter((i) => i.lib === l.name && i.type !== 'episode').length })),
-  live: !!store.get('settings').liveM3u
+  live: !!store.get('settings').liveM3u, httpsPort: httpsOn ? HTTPS_PORT : null
 }), { open: true });
 
 route('POST', '/api/profiles', async (req, res, { profile }) => {
@@ -312,6 +314,15 @@ route('GET', '/api/clips', (req, res, { profile, q }) => {
   });
   json(res, out);
 });
+route('POST', '/api/format/:id', async (req, res, { profile, params }) => {
+  const it = lib.get(params.id); if (!it?.file) return fail(res, 404, 'Not found');
+  if (profile.kids) return fail(res, 403, 'Not allowed');
+  const b = await body(req); const f = store.get('formats');
+  if (b.clear) delete f[it.id];
+  else if (['flat', 'equi360', 'equi180', 'fisheye180'].includes(b.projection) && ['mono', 'sbs', 'tb'].includes(b.stereo)) f[it.id] = { projection: b.projection, stereo: b.stereo, swap: !!b.swap };
+  else return fail(res, 400, 'Unknown format');
+  store.save('formats'); json(res, cat.vrInfo(it));
+});
 route('POST', '/api/markers/:id', async (req, res, { profile, params }) => {
   const it = lib.get(params.id); if (!it) return fail(res, 404, 'Not found');
   if (profile.kids) return fail(res, 403, 'Not allowed');
@@ -473,12 +484,23 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-let scanTimer;
+let scanTimer; let httpsOn = false;
 function schedule() { clearInterval(scanTimer); const m = store.get('settings').scanMinutes; if (m > 0) scanTimer = setInterval(() => lib.scan(), m * 60000); }
 
 (async () => {
   await lib.init();
   lib.scan(); schedule();
   server.listen(PORT, () => log(`Lumenflix running on http://0.0.0.0:${PORT}  (libraries: ${lib.libs.map((l) => `${l.name} -> ${l.path}`).join(', ')})`));
+  if (HTTPS_PORT) {
+    try {
+      const dir = path.join(DATA, 'cert'); fs.mkdirSync(dir, { recursive: true });
+      const key = path.join(dir, 'key.pem'), cert = path.join(dir, 'cert.pem');
+      if (!fs.existsSync(key) || !fs.existsSync(cert)) {
+        log('creating a self-signed certificate for the secure address');
+        execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '3650', '-subj', '/CN=Lumenflix', '-keyout', key, '-out', cert], { stdio: 'ignore' });
+      }
+      https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, server.listeners('request')[0]).listen(HTTPS_PORT, () => { httpsOn = true; log(`secure address (VR headsets, phone motion): https://0.0.0.0:${HTTPS_PORT}`); });
+    } catch (e) { log('secure address not started:', e.message); }
+  }
 })();
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { store.flushAll(); for (const c of active.convert.values()) c.proc.kill('SIGKILL'); process.exit(0); });

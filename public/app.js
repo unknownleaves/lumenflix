@@ -51,6 +51,8 @@ const I = {
   rew: (s) => sv('<path d="M4 12a8 8 0 108-8H8"/><path d="M10 1L7 4l3 3"/>', s),
   fwd: (s) => sv('<path d="M20 12a8 8 0 11-8-8h4"/><path d="M14 1l3 3-3 3"/>', s),
   mark: (s) => sv('<path d="M6 3h12v18l-6-4-6 4z"/>', s),
+  glasses: (s) => sv('<path d="M2 12h3m14 0h3M5 9h5a2 2 0 012 2v2a3 3 0 01-3 3H8a3 3 0 01-3-3zm14 0h-5a2 2 0 00-2 2v2a3 3 0 003 3h1a3 3 0 003-3z"/>', s),
+  headset: (s) => sv('<path d="M3 9a2 2 0 012-2h14a2 2 0 012 2v6a2 2 0 01-2 2h-4l-2-3h-2l-2 3H5a2 2 0 01-2-2z"/>', s),
   lock: (s) => sv('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 018 0v4"/>', s),
   mic: (s) => sv('<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/>', s),
   more: (s) => sv('<circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/>', s, true),
@@ -306,7 +308,7 @@ on(/^\/title\/(\w+)$/, async (m, q) => {
   render(`<section class="thero" style="${bgStyle}"><div class="in">
       ${it.private ? `<div class="thumb hide-phone" style="--c:${bg};--f:${fg};width:320px;flex:0 0 320px"><span class="ph-title">${esc(it.title)}</span>${imgTag(it.thumb)}</div>` : `<div class="poster hide-phone" style="--c:${bg};--f:${fg}"><span class="ph-kind">${kindLabel(it)}</span><span class="ph-title">${esc(it.title)}</span>${imgTag(it.poster)}</div>`}
       <div class="stack" style="flex:1 1 480px;gap:16px"><h1>${esc(it.title)}</h1>
-        <div class="meta" style="color:var(--soft)">${meta.map((x) => `<span>${esc(x)}</span>`).join('<span>·</span>')}${v ? `<span class="badge">${esc(vidLabel(v))}</span>` : ''}${it.tag ? `<span class="tag">${esc(it.tag)}</span>` : ''}</div>
+        <div class="meta" style="color:var(--soft)">${meta.map((x) => `<span>${esc(x)}</span>`).join('<span>·</span>')}${v ? `<span class="badge">${esc(vidLabel(v))}</span>` : ''}${it.vr?.label ? `<span class="badge" style="border-color:var(--accent);color:var(--accent)">${esc(it.vr.label)}</span>` : ''}${it.tag ? `<span class="tag">${esc(it.tag)}</span>` : ''}</div>
         ${it.tagline ? `<p class="soft" style="margin:0;font-style:italic">${esc(it.tagline)}</p>` : ''}
         <div class="row-h" style="margin-top:6px">
           <a class="btn primary" href="${playHref}">${I.play()}${esc(playLabel)}</a>
@@ -402,7 +404,7 @@ function mountPlayer(it, startT) {
       <div class="shade-t"></div><div class="shade-b"></div>
       <div class="ptop"><button class="pib" id="pback" aria-label="Back">${I.back(26)}</button>
         <div class="ptitle"><b>${esc(title)}</b><span class="soft" style="font-size:15px">${esc(sub)}</span></div>
-        <span class="chipinfo hide-phone" id="pmode"></span></div>
+        <button class="ppill" id="pzoom" hidden aria-label="Reset zoom"></button><span class="chipinfo hide-phone" id="pmode"></span></div>
       <button class="skip" id="skip" hidden>Skip intro</button>
       <div class="upnext" id="upnext" hidden></div>
       <div class="popover" id="pop" hidden></div>
@@ -420,6 +422,7 @@ function mountPlayer(it, startT) {
           ${canCast ? `<button class="pib" id="pcast" aria-label="Cast to TV">${I.cast(24)}</button>` : ''}
           ${document.pictureInPictureEnabled ? `<button class="pib hide-phone" id="ppip" aria-label="Picture in picture">${I.pip(24)}</button>` : ''}
           ${it.live ? '' : `<button class="pib" id="pmore" aria-label="More options">${I.more(24)}</button>`}
+          <button class="ppill" id="pxr" hidden>${I.headset(18)}VR headset</button><button class="pib" id="pview" aria-label="Zoom, 3D and VR view">${I.glasses(26)}</button>
           <button class="pib" id="pfull" aria-label="Full screen">${I.full(24)}</button>
         </div></div></div></div>`;
   const pl = $('#pl'), v = $('#v'), seek = $('#seek');
@@ -431,7 +434,7 @@ function mountPlayer(it, startT) {
     for (const c of [...(track.cues || [])]) track.removeCue(c);
     if (!P.sub) { track.mode = 'disabled'; return; }
     for (const c of subCues) { const s = c.s - P.offset, e = c.e - P.offset; if (e > 0) { try { track.addCue(new VTTCue(Math.max(0, s), e, c.t)); } catch {} } }
-    track.mode = 'showing';
+    track.mode = vv ? 'hidden' : 'showing';
   }
   async function setSub(key) {
     P.sub = key; subCues = [];
@@ -523,12 +526,19 @@ function mountPlayer(it, startT) {
   // auto-hide controls
   let idleT; const poke = () => { pl.classList.remove('idle'); clearTimeout(idleT); idleT = setTimeout(() => { if (!v.paused && pop.hidden) pl.classList.add('idle'); }, 3000); };
   pl.addEventListener('mousemove', poke); pl.addEventListener('touchstart', poke, { passive: true });
-  v.addEventListener('click', () => { if (pl.classList.contains('idle')) return poke(); v.paused ? v.play() : v.pause(); });
+  const onTap = (type) => { if (type === 'touch') { if (pl.classList.contains('idle') || v.paused) poke(); else { clearTimeout(idleT); pl.classList.add('idle'); } } else { if (pl.classList.contains('idle')) return poke(); v.paused ? v.play() : v.pause(); poke(); } };
+  v.addEventListener('click', () => onTap('mouse'));
   const keys = (e) => {
     if (e.target.closest('.dialog')) return;
     poke();
     const k = e.key;
     if (k === ' ' || k === 'k' || k === 'MediaPlayPause') { if (e.target.tagName === 'BUTTON' && k === ' ') return; e.preventDefault(); v.paused ? v.play() : v.pause(); }
+    else if (e.shiftKey && vv && k.startsWith('Arrow')) { e.preventDefault(); vv.panBy(k === 'ArrowLeft' ? 60 : k === 'ArrowRight' ? -60 : 0, k === 'ArrowUp' ? 60 : k === 'ArrowDown' ? -60 : 0); }
+    else if (k === '+' || k === '=') zoomBy(1.25);
+    else if (k === '-' || k === '_') zoomBy(0.8);
+    else if (k === '0') resetZoom();
+    else if (k === 'r' && vv) vv.recenter();
+    else if (k === 'v' && headsetOK) $('#pxr').click();
     else if ((k === 'ArrowLeft' || k === 'ArrowRight') && (e.target === pl || e.target === v || e.target === document.body || e.target === seek)) { e.preventDefault(); seekTo(now() + (k === 'ArrowLeft' ? -10 : 10)); }
     else if (k === 'f') $('#pfull').click();
     else if (k === 'm') $('#pmute').click();
@@ -536,7 +546,79 @@ function mountPlayer(it, startT) {
   };
   document.addEventListener('keydown', keys);
   const onHide = () => report(true); window.addEventListener('pagehide', onHide);
-  cleanups.push(() => { report(true); clearInterval(countdown); clearTimeout(idleT); document.removeEventListener('keydown', keys); window.removeEventListener('pagehide', onHide); v.pause(); v.removeAttribute('src'); v.load(); });
+  cleanups.push(() => { report(true); clearInterval(countdown); clearTimeout(idleT); document.removeEventListener('keydown', keys); window.removeEventListener('pagehide', onHide); if (vv) { vv.destroy(); vv = null; } v.pause(); v.removeAttribute('src'); v.load(); });
+  // ---------- zoom, 3D and VR: Lumen VR Player's renderer, loaded only when a video needs it ----------
+  const vr = it.vr || null;
+  let VRmod = null, vv = null, fmt = it.live ? { projection: 'flat', stereo: 'mono', swap: false } : null, zoomWanted = false, inHeadset = false, headsetOK = false;
+  const out3d = () => store.get('3dout', 'left');   // how 3D shows on a normal screen: left (2D) | anaglyph | tv
+  const cueBox = document.createElement('div'); cueBox.className = 'cuebox'; cueBox.hidden = true; $('.ui', pl).before(cueBox);
+  const showCues = () => { if (!vv || !P.sub) { cueBox.hidden = true; return; } const cs = [...(track.activeCues || [])]; cueBox.innerHTML = cs.map((c) => esc(c.text).replace(/\n/g, '<br>')).join('<br>'); cueBox.hidden = !cs.length; };
+  track.addEventListener('cuechange', showCues);
+  const loadVR = async () => VRmod || (VRmod = await import('/vr/view.js'));
+  const needCanvas = () => inHeadset || zoomWanted || (fmt && (fmt.projection !== 'flat' || (fmt.stereo !== 'mono' && out3d() !== 'tv')));
+  const showZoomChip = (pc) => { const z = $('#pzoom'); z.hidden = !pc || pc === 100; z.textContent = `${pc}%  ✕`; };
+  async function ensureView() {
+    if (needCanvas() && !vv) {
+      const m = await loadVR();
+      try { vv = new m.VRView(pl, v, { onTap, onZoom: showZoomChip, togglePlay: () => (v.paused ? v.play() : v.pause()), onXREnd: () => { inHeadset = false; ensureView(); toast('Left the headset'); } }); }
+      catch { toast('Zoom, 3D and VR need WebGL 2, which this device doesn’t have.'); zoomWanted = false; return; }
+      vv.setFormat(fmt || { projection: 'flat', stereo: 'mono' });
+      track.mode = P.sub ? 'hidden' : 'disabled'; showCues();
+    } else if (!needCanvas() && vv) { vv.destroy(); vv = null; applyCues(); showCues(); showZoomChip(100); }
+    if (vv) { vv.output = out3d() === 'anaglyph' ? 'anaglyph' : 'left'; vv.enhance = store.get('enhance', false); }
+    $('#pmode').textContent = modeText() + (fmt && vr?.label && fmt.projection + fmt.stereo !== 'flatmono' ? ' · ' + (VRmod ? VRmod.formatLabel(fmt) : vr.label) : '');
+  }
+  async function zoomBy(f, x, y) {
+    if (fmt && fmt.projection === 'flat') zoomWanted = true;
+    await ensureView(); if (!vv) return;
+    vv.zoomAt(f, x, y);
+    if (!vv.isVR && vv.zoom <= 1) { zoomWanted = false; ensureView(); }
+  }
+  function resetZoom() { if (vv) vv.resetZoom(); zoomWanted = false; ensureView(); }
+  $('#pzoom').onclick = resetZoom;
+  v.addEventListener('wheel', (e) => { e.preventDefault(); zoomBy(e.deltaY < 0 ? 1.2 : 0.83, e.clientX, e.clientY); }, { passive: false });
+  v.addEventListener('touchstart', (e) => { if (e.touches.length === 2) { zoomWanted = true; ensureView(); } }, { passive: true });
+  v.addEventListener('loadedmetadata', async () => {
+    if (fmt) return ensureView();
+    if (vr?.saved) fmt = vr.saved;
+    else if (vr && (vr.label || vr.meta.spherical || vr.meta.stereo)) fmt = (await loadVR()).detectFormat(vr.fileName, v.videoWidth, v.videoHeight, vr.meta);
+    else fmt = { projection: 'flat', stereo: 'mono', swap: false };
+    ensureView();
+  });
+  // VR headset (WebXR): needs the secure address
+  (async () => { if (!window.isSecureContext || !navigator.xr) return; const m = await loadVR(); headsetOK = await m.VRView.headsetSupported(); $('#pxr').hidden = !headsetOK; })();
+  $('#pxr').onclick = async () => {
+    if (vv?.xr.active) return vv.exitHeadset();
+    inHeadset = true; await ensureView(); if (!vv) return;
+    try { await vv.enterHeadset(); v.play(); } catch (e) { inHeadset = false; ensureView(); toast('Couldn’t start the headset: ' + e.message); }
+  };
+  $('#pview').onclick = async () => {
+    const m = await loadVR(); const f = fmt || { projection: 'flat', stereo: 'mono' };
+    const secureHint = !window.isSecureContext && S.server.httpsPort ? `<span class="muted" style="font-size:13px;max-width:260px">For VR headsets and looking around by moving your phone, open <b>https://${esc(location.hostname)}:${S.server.httpsPort}</b> (accept the certificate warning once).</span>` : '';
+    const zoomPct = vv ? vv.zoomPercent() : 100;
+    togglePop(`<div class="colm"><b>VIDEO TYPE</b>${m.FORMATS.map((x, n) => `<button class="opt ${x.projection === f.projection && x.stereo === f.stereo ? 'on' : ''}" data-fmt="${n}">${esc(x.label)}</button>`).join('')}
+        ${f.stereo !== 'mono' ? `<button class="opt ${f.swap ? 'on' : ''}" data-swap>${f.swap ? '✓ ' : ''}Swap left/right eyes</button>` : ''}
+        ${S.me.kids || it.live ? '' : `<button class="opt" data-remember>${vr?.saved ? 'Forget saved type' : 'Remember for this video'}</button>`}</div>
+      ${f.stereo !== 'mono' ? `<div class="colm"><b>SHOW 3D AS</b>${[['left', 'One picture (2D)'], ['anaglyph', 'Red/cyan 3D glasses'], ...(f.projection === 'flat' ? [['tv', '3D TV (side-by-side)']] : [])].map(([k, t]) => `<button class="opt ${out3d() === k ? 'on' : ''}" data-out="${k}">${t}</button>`).join('')}
+        ${out3d() === 'tv' ? '<span class="muted" style="font-size:13px;max-width:220px">Now switch your TV’s 3D mode to side-by-side.</span>' : ''}</div>` : ''}
+      <div class="colm"><b>${f.projection === 'flat' ? 'ZOOM' : 'LOOK AROUND'}</b>
+        <div class="row-h" style="flex-wrap:nowrap;gap:6px"><button class="pib" data-z="0.8" aria-label="Zoom out">−</button><span style="min-width:56px;text-align:center">${zoomPct}%</span><button class="pib" data-z="1.25" aria-label="Zoom in">+</button></div>
+        <button class="opt" data-zreset>Reset zoom</button>
+        ${f.projection !== 'flat' ? `<button class="opt" data-recenter>Recenter</button>${matchMedia('(pointer:coarse)').matches ? '<button class="opt" data-gyro>Look by moving the phone</button>' : ''}<span class="muted" style="font-size:13px;max-width:220px">Drag to look around, scroll or pinch to zoom.</span>` : '<span class="muted" style="font-size:13px;max-width:220px">Scroll or pinch to zoom, drag to move. Keys: + − 0</span>'}
+        <button class="opt ${store.get('enhance', false) ? 'on' : ''}" data-enh>${store.get('enhance', false) ? '✓ ' : ''}Sharper picture</button>
+        ${headsetOK ? `<button class="opt" data-xr>Watch in VR headset</button>` : ''}${secureHint}</div>`, (p) => {
+      $$('[data-fmt]', p).forEach((b) => b.onclick = () => { const x = m.FORMATS[+b.dataset.fmt]; fmt = { projection: x.projection, stereo: x.stereo, swap: f.swap && x.stereo !== 'mono' }; if (vv) vv.setFormat(fmt); ensureView().then(() => vv?.setFormat(fmt)); pop.hidden = true; toast(x.label); });
+      $('[data-swap]', p)?.addEventListener('click', () => { fmt = { ...f, swap: !f.swap }; vv?.setFormat(fmt); pop.hidden = true; });
+      $('[data-remember]', p)?.addEventListener('click', async () => { const r = await post('/api/format/' + it.id, vr?.saved ? { clear: true } : fmt || f); it.vr = r; Object.assign(vr || {}, r); pop.hidden = true; toast(r.saved ? 'Saved for this video' : 'Saved type removed'); });
+      $$('[data-out]', p).forEach((b) => b.onclick = () => { store.set('3dout', b.dataset.out); ensureView(); pop.hidden = true; });
+      $$('[data-z]', p).forEach((b) => b.onclick = () => { zoomBy(+b.dataset.z); $('#pview').click(); $('#pview').click(); });
+      $('[data-zreset]', p).onclick = () => { resetZoom(); pop.hidden = true; };
+      $('[data-recenter]', p)?.addEventListener('click', () => { vv?.recenter(); pop.hidden = true; });
+      $('[data-gyro]', p)?.addEventListener('click', async () => { if (!window.isSecureContext) return toast('Phone motion needs the secure (https) address.'); const ok = await vv?.enableGyro(); toast(ok ? 'Move your phone to look around' : 'Motion access was not allowed'); pop.hidden = true; });
+      $('[data-enh]', p).onclick = () => { store.set('enhance', !store.get('enhance', false)); ensureView(); pop.hidden = true; toast(store.get('enhance', false) ? 'Sharper picture on (uses this device’s graphics)' : 'Sharper picture off'); };
+      $('[data-xr]', p)?.addEventListener('click', () => { pop.hidden = true; $('#pxr').click(); });
+    });
+  };
   // start
   if (P.mode === 'convert') toast('This video is being converted on the server, which uses more power.');
   if (plan.warn) toast(plan.warn);
