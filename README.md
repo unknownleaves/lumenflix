@@ -82,6 +82,7 @@ You need a UGREEN NAS that runs **UGOS Pro** (the DXP series). GitHub builds the
 
 - **TV:** open the TV's web browser and go to the address above. Arrow keys on the remote move between items, and OK/Enter selects. You can also cast from your phone.
 - **Phone or tablet:** open the address, then use *Add to Home Screen* so it opens like an app.
+- **UGREEN remote links (`…ugdocker.link`):** UGREEN can give a container a web link that works from anywhere, already secure (https). Use the link for port **8787**, e.g. `app-8787-yourname.us14.ugdocker.link`. Because it's already https, VR headsets and phone motion work through it without the certificate warning. The port 8443 link works too. These links reach Lumenflix from the internet, so set `LUMENFLIX_PASSWORD` when you use them.
 - **Away from home:** don't expose port 8787 to the internet. The safe way is a VPN to your home network, such as UGREEN's own remote access, Tailscale or WireGuard. If you must expose it, set `LUMENFLIX_PASSWORD` in `docker-compose.yml`.
 
 ---

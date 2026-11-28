@@ -500,7 +500,13 @@ function schedule() { clearInterval(scanTimer); const m = store.get('settings').
         log('creating a self-signed certificate for the secure address');
         execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '3650', '-subj', '/CN=Lumenflix', '-keyout', key, '-out', cert], { stdio: 'ignore' });
       }
-      https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, server.listeners('request')[0]).listen(HTTPS_PORT, () => { httpsOn = true; log(`secure address (VR headsets, phone motion): https://0.0.0.0:${HTTPS_PORT}`); });
+      // One port, both kinds of connection: https from browsers on your network, plain http from
+      // relays such as UGREEN's remote links (…ugdocker.link), which add their own https in front.
+      const tlsServer = https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, server.listeners('request')[0]);
+      require('net').createServer((sock) => {
+        sock.once('data', (buf) => { sock.pause(); sock.unshift(buf); (buf[0] === 0x16 ? tlsServer : server).emit('connection', sock); process.nextTick(() => sock.resume()); });
+        sock.on('error', () => sock.destroy());
+      }).listen(HTTPS_PORT, () => { httpsOn = true; log(`secure address (VR headsets, phone motion): https://0.0.0.0:${HTTPS_PORT} (also answers plain http for remote-access relays)`); });
     } catch (e) { log('secure address not started:', e.message); }
   }
 })();
