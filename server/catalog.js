@@ -1,6 +1,7 @@
 'use strict';
 // Turns library items into what the app shows: maturity filtering, tags, rows, search.
 const DAY = 86400000;
+const BUILTIN = new Set(['movies', 'tv shows', 'tv', 'shows', 'home videos', 'home']);
 
 const LEVELS = [
   [0, /^(g|tv-?y|tv-?g|all|u|0|e)$/i],
@@ -165,7 +166,12 @@ class Catalog {
       const items = titles.filter((t) => t.genres?.includes(g));
       if (items.length >= 3) rows.push({ id: 'g-' + g, title: g, items: items.sort((a, b) => b.added - a.added).slice(0, 24).map(P) });
     }
-    const movies = titles.filter((t) => t.type === 'movie'), shows = titles.filter((t) => t.type === 'show'), vids = titles.filter((t) => t.type === 'video');
+    const own = titles.filter((t) => !this.isOwnSection(t));
+    const movies = own.filter((t) => t.type === 'movie'), shows = own.filter((t) => t.type === 'show'), vids = own.filter((t) => t.type === 'video');
+    for (const l of this.lib.libs.filter((l) => !BUILTIN.has(l.name.toLowerCase()))) {
+      const items = titles.filter((t) => t.lib === l.name).sort((a, b) => b.added - a.added);
+      if (items.length) rows.push({ id: 'lib:' + l.name, title: l.name, kind: l.type === 'home' ? 'wide' : undefined, items: items.slice(0, 30).map(P) });
+    }
     if (shows.length) rows.push({ id: 'shows', title: 'Shows', items: shows.sort((a, b) => a.title.localeCompare(b.title)).slice(0, 30).map(P) });
     if (movies.length) rows.push({ id: 'movies', title: 'Movies', items: movies.sort((a, b) => a.title.localeCompare(b.title)).slice(0, 30).map(P) });
     if (vids.length) rows.push({ id: 'home', title: 'Home videos', kind: 'wide', items: vids.sort((a, b) => b.added - a.added).slice(0, 20).map(P) });
@@ -174,11 +180,13 @@ class Catalog {
     return { hero: hero ? this.pub(hero, profile, top, false) : null, heroPlot: hero?.plot || '', rows };
   }
 
-  browse(profile, type, genre, sort) {
-    let t = this.titles(profile).filter((i) => !type || i.type === type);
+  // Libraries with their own names (e.g. "Anime", "Mystery") get their own section and stay out of the Movies/Shows tabs.
+  isOwnSection(i) { return !BUILTIN.has(String(i.lib || '').toLowerCase()); }
+  browse(profile, type, genre, sort, lib) {
+    let t = this.titles(profile).filter((i) => lib ? i.lib === lib : (!type || i.type === type) && !this.isOwnSection(i));
     if (genre) t = t.filter((i) => i.genres?.includes(genre));
     t.sort(sort === 'az' ? (a, b) => a.title.localeCompare(b.title) : sort === 'year' ? (a, b) => (b.year || 0) - (a.year || 0) : (a, b) => b.added - a.added);
-    const genres = [...new Set(this.titles(profile).filter((i) => !type || i.type === type).flatMap((i) => i.genres || []))].sort();
+    const genres = [...new Set(this.titles(profile).filter((i) => lib ? i.lib === lib : (!type || i.type === type) && !this.isOwnSection(i)).flatMap((i) => i.genres || []))].sort();
     return { items: t.map((i) => this.pub(i, profile)), genres };
   }
 

@@ -20,7 +20,7 @@ const log = (...a) => console.log(new Date().toISOString().slice(0, 19), ...a);
 // LIBRARIES="Movies=movies:/media/movies;TV Shows=tv:/media/tv;Home Videos=home:/media/home"
 function parseLibs() {
   const env = process.env.LIBRARIES;
-  if (env) return env.split(';').filter(Boolean).map((s) => { const [name, rest] = s.split('='); const i = rest.indexOf(':'); return { name: name.trim(), type: rest.slice(0, i).trim(), path: rest.slice(i + 1).trim() }; });
+  if (env) return env.split(';').filter(Boolean).map((s) => { const [name, rest] = s.split('='); const i = rest.indexOf(':'); let type = rest.slice(0, i).trim().toLowerCase(); if (!['movies', 'tv', 'home'].includes(type)) { console.log(`Library "${name.trim()}": type "${type}" isn't movies, tv or home, so it is treated as movies`); type = 'movies'; } return { name: name.trim(), type, path: rest.slice(i + 1).trim() }; });
   const base = process.env.MEDIA_DIR || '/media';
   return [['Movies', 'movies', 'movies'], ['TV Shows', 'tv', 'tv'], ['Home Videos', 'home', 'home']].map(([name, type, d]) => ({ name, type, path: path.join(base, d) }));
 }
@@ -202,7 +202,7 @@ route('GET', '/api/home', (req, res, { profile }) => {
   h.notices = store.get('requests').filter((r) => r.status === 'arrived' && u.reminders.includes(r.id)).map((r) => ({ id: r.id, title: r.title, itemId: r.itemId }));
   json(res, h);
 });
-route('GET', '/api/browse', (req, res, { profile, q }) => json(res, cat.browse(profile, q.get('type'), q.get('genre'), q.get('sort'))));
+route('GET', '/api/browse', (req, res, { profile, q }) => json(res, cat.browse(profile, q.get('type'), q.get('genre'), q.get('sort'), q.get('lib'))));
 route('GET', '/api/item/:id', (req, res, { profile, params }) => {
   const it = lib.get(params.id); if (!it) return fail(res, 404, 'Not found');
   const check = it.type === 'episode' ? lib.get(it.showId) || it : it;

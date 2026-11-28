@@ -39,6 +39,16 @@ Tips:
 - Only titles are sent to those services. You can turn web lookups off in Settings. Your own `poster.jpg` and `.nfo` files always win over what's found online.
 - Free tools like **tinyMediaManager** can fetch posters, descriptions and ratings and save them as `.nfo` files in exactly this layout.
 
+### Your own sections
+
+Any library with its own name gets its own tab and its own row on the home page. Its titles stay out of the Movies and Shows tabs. Set it up with the `LIBRARIES` line in your compose file, in the form `Name=type:/path`. The type must be `movies`, `tv` or `home`:
+
+```
+- LIBRARIES=Movies=movies:/media/movies;TV Shows=tv:/media/tv;Anime=tv:/media/anime;Mystery=movies:/media/love
+```
+
+Here "Mystery" is the tab name, `movies` is the kind of content, and `/media/love` is the folder inside the container.
+
 ## 2. Install on your UGREEN NAS
 
 You need a UGREEN NAS that runs **UGOS Pro** (the DXP series). GitHub builds the Lumenflix image automatically, so the NAS only downloads it.

@@ -115,16 +115,25 @@ function topCard(i, n) {
 }
 function row(r) {
   const items = r.kind === 'wide' ? r.items.map((i) => wideCard(i, r.id === 'home' ? {} : {})).join('') : r.kind === 'top' ? r.items.map((i, n) => topCard(i, n + 1)).join('') : r.items.map((i) => posterCard(i)).join('');
-  const more = { shows: '/shows', movies: '/movies', home: '/home-videos', list: '/my', continue: '/my', recent: '/new' }[r.id];
+  const more = r.id.startsWith('lib:') ? '/library/' + encodeURIComponent(r.id.slice(4)) : { shows: '/shows', movies: '/movies', home: '/home-videos', list: '/my', continue: '/my', recent: '/new' }[r.id];
   return `<section class="rowsec" aria-label="${esc(r.title)}"><div class="rowhead"><h2>${esc(r.title)}</h2>${more ? `<a href="${more}">See all</a>` : ''}</div><div class="scroller">${items}</div></section>`;
 }
 
 // ---------- layout ----------
+const BUILTIN = ['movies', 'tv shows', 'tv', 'shows', 'home videos', 'home'];
+const ownLibs = () => (S.server.libraries || []).filter((l) => !BUILTIN.includes(l.name.toLowerCase()) && l.count);
+const libHref = (l) => '/library/' + encodeURIComponent(l.name);
+function navItems() {
+  const base = NAV.filter(([h]) => h !== '/home-videos' || (S.server.libraries || []).some((l) => BUILTIN.includes(l.name.toLowerCase()) && l.type === 'home' && l.count));
+  const extra = ownLibs().map((l) => [libHref(l), l.name]);
+  const at = base.findIndex(([h]) => h === '/new');
+  return [...base.slice(0, at), ...extra, ...base.slice(at)];
+}
 const NAV = [['/', 'Home'], ['/shows', 'Shows'], ['/movies', 'Movies'], ['/home-videos', 'Home Videos'], ['/new', 'New & Hot'], ['/my', 'My Lumenflix']];
 function shell(html, active) {
   const me = S.me;
   return `<header class="top"><a class="logo" href="/">${I.logo()}lumenflix</a>
-    <nav class="nav" aria-label="Main">${NAV.filter(([h]) => h !== '/home-videos' || S.server.libraries?.some((l) => l.type === 'home' && l.count)).map(([h, t]) => `<a href="${h}" class="${active === h ? 'on' : ''}">${esc(t)}</a>`).join('')}</nav>
+    <nav class="nav" aria-label="Main">${navItems().map(([h, t]) => `<a href="${h}" class="${active === h ? 'on' : ''}">${esc(t)}</a>`).join('')}</nav>
     <span class="spacer"></span>
     <a class="iconbtn" href="/search" aria-label="Search">${I.search(20)}</a>
     <a class="iconbtn hide-sm" href="/settings" aria-label="Settings">${I.gear(20)}</a>
@@ -251,11 +260,13 @@ function statusStrip() {
 
 // ---------- browse ----------
 const BROWSE = { '/shows': ['show', 'Shows'], '/movies': ['movie', 'Movies'], '/home-videos': ['video', 'Home Videos'] };
-on(/^\/(shows|movies|home-videos)$/, async (m, q) => {
-  const [type, title] = BROWSE['/' + m[1]];
+on(/^\/(shows|movies|home-videos|library\/[^/]+)$/, async (m, q) => {
+  const libName = m[1].startsWith('library/') ? decodeURIComponent(m[1].slice(8)) : null;
+  const libInfo = libName && (S.server.libraries || []).find((l) => l.name === libName);
+  const [type, title] = libName ? [libInfo?.type === 'home' ? 'video' : libInfo?.type === 'tv' ? 'show' : 'movie', libName] : BROWSE['/' + m[1]];
   render(loading(), '/' + m[1], title);
   const genre = q.get('genre') || '', sort = q.get('sort') || 'added';
-  const d = await api(`/api/browse?type=${type}&genre=${encodeURIComponent(genre)}&sort=${sort}`);
+  const d = await api(libName ? `/api/browse?lib=${encodeURIComponent(libName)}&genre=${encodeURIComponent(genre)}&sort=${sort}` : `/api/browse?type=${type}&genre=${encodeURIComponent(genre)}&sort=${sort}`);
   const link = (g, s) => `/${m[1]}?${new URLSearchParams({ ...(g ? { genre: g } : {}), sort: s })}`;
   render(`<div class="wrap"><div class="row-h"><h1 style="font-size:36px">${title}</h1><span class="spacer"></span>
     <label class="field" style="flex-direction:row;align-items:center;gap:10px">Sort<select id="sort" class="input"><option value="added" ${sort === 'added' ? 'selected' : ''}>Recently added</option><option value="az" ${sort === 'az' ? 'selected' : ''}>A–Z</option><option value="year" ${sort === 'year' ? 'selected' : ''}>Newest year</option></select></label></div>
