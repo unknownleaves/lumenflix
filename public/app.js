@@ -479,7 +479,7 @@ function mountPlayer(it, startT) {
     const admin = S.me.admin && S.server.hasFfmpeg && !conv().full;
     v.pause();
     let m = $('.msg', pl); if (!m) { m = document.createElement('div'); m.className = 'msg'; pl.append(m); }
-    m.innerHTML = `<b style="font-size:18px">This video can’t play in this browser</b><p style="margin:0">${esc(reason)}</p>${details() ? `<p class="muted" style="margin:0;font-size:13px">File: ${esc(details())}</p>` : ''}
+    m.innerHTML = `<b style="font-size:18px">This video can’t play in this browser</b><p style="margin:0">${esc(reason)}</p>${details() ? `<p class="muted" style="margin:0;font-size:13px">File: ${esc(details())}${lastErr ? ` · Tried: ${esc(lastErr.tried.map((t) => ({ direct: 'as-is', remux: 'converted sound', convert: 'converted video' }[t] || t)).join(', '))} · Browser error ${lastErr.code ?? '?'} (${esc({ 1: 'stopped', 2: 'network', 3: 'decoding', 4: 'not supported' }[lastErr.code] || 'unknown')})` : ''}</p>` : ''}
       <div class="row-h" style="justify-content:center">${admin ? '<button class="btn primary" id="mconv">Turn on video conversion and play</button>' : ''}<a class="btn" href="/stream/${it.id}?dl=1" download>Download file</a><button class="btn" id="mback">Go back</button></div>
       ${admin ? '<p class="muted" style="margin:0;font-size:13px">Conversion makes a 720p copy while you watch. It uses more of the NAS’s processor, one video at a time. You can turn it off again in Settings.</p>' : !S.me.admin && S.server.hasFfmpeg && !conv().full ? '<p class="muted" style="margin:0;font-size:13px">Ask an admin to turn on video conversion in Settings.</p>' : ''}`;
     $('#mback').onclick = exit;
@@ -487,6 +487,20 @@ function mountPlayer(it, startT) {
       try { await api('/api/settings', { method: 'PUT', body: { allowFullConvert: true } }); } catch (e) { return toast(e.message); }
       S.server.convert = { ...conv(), full: true }; m.remove(); P.mode = 'convert'; tried.clear(); load(now()); toast('Converting while you watch…');
     });
+  }
+  // Can the file be fetched in pieces? Browsers need that to play (and seek in) big files.
+  let lastErr = null;
+  async function checkConnection() {
+    const relay = /ugdocker\.link$|\.ugreen|quickconnect/i.test(location.hostname);
+    try {
+      const ac = new AbortController(); const tmo = setTimeout(() => ac.abort(), 8000);
+      const r = await fetch(`/stream/${it.id}`, { headers: { Range: 'bytes=0-1' }, signal: ac.signal, credentials: 'same-origin' });
+      const type = r.headers.get('content-type') || ''; ac.abort(); clearTimeout(tmo);
+      if (r.status === 206 && type.startsWith('video')) return null;   // fine: not a connection problem
+      if (r.status === 200) return `The connection${relay ? ' through the remote link' : ''} sends the whole file at once instead of in pieces, so the browser can\u2019t play it. ${relay ? 'Try your home address (http://NAS-IP:8787), or a VPN, for big files.' : ''}`;
+      if (r.status === 401) return 'You were signed out. Reload the page and sign in again.';
+      return `The connection${relay ? ' through the remote link' : ''} answered with an error (${r.status}${type && !type.startsWith('video') ? ', not a video' : ''}). ${relay ? 'Try your home address (http://NAS-IP:8787).' : ''}`;
+    } catch { return `The connection${relay ? ' through the remote link' : ''} timed out while starting the video.${relay ? ' Big files may be too much for it; try your home address (http://NAS-IP:8787).' : ''}`; }
   }
   async function serverReason(url) {   // a conversion that failed usually answered with a reason (busy, turned off…)
     try { const ac = new AbortController(); const r = await fetch(url, { signal: ac.signal, credentials: 'same-origin' }); ac.abort(); if (!r.ok) { const j = await r.json().catch(() => null); return j?.error || null; } } catch {}
@@ -498,7 +512,8 @@ function mountPlayer(it, startT) {
     const videoOK = browserCanPlayVideo();
     if (!tried.has('remux') && videoOK && conv().remux && P.mode === 'direct') { P.mode = 'remux'; toast('Switching to converted sound…'); return load(now()); }
     if (!tried.has('convert') && conv().full) { P.mode = 'convert'; toast('Converting this video while you watch…'); return load(now()); }
-    const why = P.mode !== 'direct' ? await serverReason(v.currentSrc || v.src) : null;
+    const why = (P.mode !== 'direct' ? await serverReason(v.currentSrc || v.src) : null) || (videoOK ? await checkConnection() : null);
+    lastErr = { code: v.error?.code, tried: [...tried] };
     cantPlay(why || (!videoOK ? `Its picture is in a format this browser doesn’t support${it.video?.codec === 'hevc' ? ' (HEVC/H.265 — Safari, Edge with the HEVC extension, and most TVs and phones can play it)' : ''}.` : !S.server.hasFfmpeg ? 'The server has no ffmpeg to convert it.' : 'The file may be damaged, or the browser doesn’t support how it’s packaged.'));
   });
   const showMsg = (t) => cantPlay(t);
