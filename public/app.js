@@ -1,0 +1,720 @@
+/* Lumenflix web app — plain JavaScript, no framework, no build step. */
+(() => {
+'use strict';
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const app = $('#app');
+const store = { get: (k, d) => { try { const v = localStorage.getItem('lf_' + k); return v == null ? d : JSON.parse(v); } catch { return d; } }, set: (k, v) => { try { localStorage.setItem('lf_' + k, JSON.stringify(v)); } catch {} } };
+const S = { me: null, profiles: [], prefs: {}, server: {}, lite: store.get('lite', false), tint: store.get('tint', true) };
+document.documentElement.classList.toggle('lite', S.lite);
+
+async function api(url, opts = {}) {
+  const o = { method: opts.method || 'GET', headers: {}, credentials: 'same-origin' };
+  if (opts.body !== undefined) { o.body = JSON.stringify(opts.body); o.headers['Content-Type'] = 'application/json'; }
+  const r = await fetch(url, o);
+  let data = null; try { data = await r.json(); } catch {}
+  if (r.status === 401 && !url.includes('/api/select')) { go('/profiles'); throw new Error('Pick a profile'); }
+  if (!r.ok) throw new Error(data?.error || `Request failed (${r.status})`);
+  return data;
+}
+const post = (url, body = {}) => api(url, { method: 'POST', body });
+
+// ---------- icons (inline stroke SVG) ----------
+const sv = (d, s = 22, fill = false) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" ${fill ? 'fill="currentColor"' : 'fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"'} aria-hidden="true">${d}</svg>`;
+const I = {
+  play: (s = 16) => `<svg width="${s}" height="${s}" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 1.5v13l11-6.5z" fill="currentColor"/></svg>`,
+  pause: (s) => sv('<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>', s, true),
+  search: (s) => sv('<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>', s),
+  back: (s) => sv('<path d="M15 6l-6 6 6 6"/>', s),
+  plus: (s) => sv('<path d="M12 5v14M5 12h14"/>', s),
+  check: (s) => sv('<path d="M5 12l5 5 9-10"/>', s),
+  gear: (s) => sv('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/>', s),
+  home: (s) => sv('<path d="M3 11l9-7 9 7v9H3z"/>', s),
+  clips: (s) => sv('<rect x="6" y="3" width="12" height="18" rx="2"/><path d="M11 9v6l4-3z"/>', s),
+  fire: (s) => sv('<path d="M12 3c1 4 5 5 5 10a5 5 0 01-10 0c0-3 2-4 2-6 2 1 3 3 3 3s1-3 0-7z"/>', s),
+  user: (s) => sv('<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0116 0"/>', s),
+  bell: (s) => sv('<path d="M6 8a6 6 0 0112 0c0 7 3 8 3 8H3s3-1 3-8M10 20a2 2 0 004 0"/>', s),
+  down: (s) => sv('<path d="M12 3v12M7 10l5 5 5-5M4 21h16"/>', s),
+  thumbDown: (s) => sv('<path d="M7 14V3H4v11zM7 14l4 7a2 2 0 002-2v-4h5a2 2 0 002-2l-1-7a2 2 0 00-2-2H7"/>', s),
+  thumbUp: (s) => sv('<path d="M7 10v11H4V10zM7 10l4-7a2 2 0 012 2v4h5a2 2 0 012 2l-1 7a2 2 0 01-2 2H7"/>', s),
+  heart: (s) => sv('<path d="M12 20s-7-4.5-7-10a4 4 0 017-2.6A4 4 0 0119 10c0 5.5-7 10-7 10z"/>', s),
+  share: (s) => sv('<path d="M4 12v7h16v-7M12 3v12M7 8l5-5 5 5"/>', s),
+  cast: (s) => sv('<path d="M3 8V6a2 2 0 012-2h14a2 2 0 012 2v12a2 2 0 01-2 2h-6"/><path d="M3 12a8 8 0 018 8M3 16a4 4 0 014 4"/>', s),
+  full: (s) => sv('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>', s),
+  pip: (s) => sv('<rect x="3" y="5" width="18" height="14" rx="2"/><rect x="12" y="11" width="7" height="6" rx="1"/>', s),
+  cc: (s) => sv('<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 13h4M13 13h4M7 16h10"/>', s),
+  eps: (s) => sv('<rect x="3" y="6" width="14" height="12" rx="1"/><path d="M20 8v10"/>', s),
+  next: (s) => sv('<path d="M5 5v14l10-7z"/><rect x="16" y="5" width="3" height="14"/>', s, true),
+  vol: (s) => sv('<path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M17 9a4 4 0 010 6"/>', s),
+  mute: (s) => sv('<path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M17 9l4 6M21 9l-4 6"/>', s),
+  rew: (s) => sv('<path d="M4 12a8 8 0 108-8H8"/><path d="M10 1L7 4l3 3"/>', s),
+  fwd: (s) => sv('<path d="M20 12a8 8 0 11-8-8h4"/><path d="M14 1l3 3-3 3"/>', s),
+  mark: (s) => sv('<path d="M6 3h12v18l-6-4-6 4z"/>', s),
+  lock: (s) => sv('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 018 0v4"/>', s),
+  mic: (s) => sv('<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/>', s),
+  more: (s) => sv('<circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/>', s, true),
+  trash: (s) => sv('<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>', s),
+  logo: (s = 26) => `<svg width="${s}" height="${s}" viewBox="0 0 26 26" aria-hidden="true"><circle cx="13" cy="13" r="12" fill="none" stroke="var(--accent)" stroke-width="2"/><path d="M10 8.5v9l7.5-4.5z" fill="var(--accent)"/></svg>`
+};
+
+// ---------- helpers ----------
+const PAL = [['#1F2A33', '#E3ECF2'], ['#5A2E2E', '#FBE3DA'], ['#2F4A3A', '#E0F2E6'], ['#E8C877', '#2A2210'], ['#3A2440', '#F0DDF5'], ['#D9D3C7', '#1E1C18'], ['#202A4A', '#D9E1FF'], ['#2E3B2F', '#D8E6C8'], ['#3A2A2A', '#F0C9B8'], ['#7FB8A4', '#10241D'], ['#C9553F', '#FFF1EA'], ['#2B3550', '#C8D4F5'], ['#3B3324', '#F2DFAE'], ['#F0D9E0', '#3A1B26']];
+const pal = (k) => { let h = 0; for (const c of String(k)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return PAL[h % PAL.length]; };
+const fmtT = (s) => { s = Math.max(0, Math.floor(s || 0)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0'); };
+const fmtRun = (m) => !m ? '' : m >= 60 ? `${Math.floor(m / 60)}h ${m % 60 ? (m % 60) + 'm' : ''}`.trim() : `${m}m`;
+const fmtSize = (b) => !b ? '' : b > 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.round(b / 1e6) + ' MB';
+const ago = (t) => { const d = (Date.now() - t) / 86400000; return d < 1 ? 'today' : d < 2 ? 'yesterday' : d < 7 ? `${Math.floor(d)} days ago` : new Date(t).toLocaleDateString(); };
+const kindLabel = (i) => ({ movie: 'MOVIE', show: 'SERIES', video: 'HOME VIDEO', episode: 'EPISODE' }[i.type] || '');
+const epCode = (i) => `S${i.season} · E${i.episode}`;
+const vidLabel = (v) => !v ? '' : (v.h >= 2000 ? '4K' : v.h >= 1000 ? '1080p' : v.h >= 700 ? '720p' : v.h ? v.h + 'p' : '') + (v.hdr ? ' HDR' : '');
+let toastT; function toast(msg) { let t = $('.toast'); if (!t) { t = document.createElement('div'); t.className = 'toast'; t.setAttribute('role', 'status'); document.body.append(t); } t.textContent = msg; clearTimeout(toastT); toastT = setTimeout(() => t.remove(), 3200); }
+const imgTag = (src, alt = '') => src ? `<img src="${esc(src)}" alt="${esc(alt)}" loading="lazy" decoding="async" onerror="this.remove()">` : '';
+
+function dialog(html, onMount) {
+  return new Promise((resolve) => {
+    const d = document.createElement('div'); d.className = 'dialog'; d.innerHTML = `<div class="box" role="dialog" aria-modal="true">${html}</div>`;
+    const prev = document.activeElement;
+    const close = (v) => { d.remove(); prev?.focus?.(); resolve(v); };
+    d.addEventListener('click', (e) => { if (e.target === d) close(null); const b = e.target.closest('[data-close]'); if (b) close(b.dataset.close || null); });
+    d.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(null); } });
+    document.body.append(d);
+    onMount?.(d.firstElementChild, close);
+    ($('[autofocus]', d) || $('input,select,button', d))?.focus();
+  });
+}
+
+// ---------- cards ----------
+function posterCard(i, opts = {}) {
+  const [bg, fg] = pal(i.id);
+  const href = i.type === 'episode' ? `/title/${i.showId}` : `/title/${i.id}`;
+  const sub = opts.sub ?? [i.year, i.type === 'show' ? `${i.seasonCount} season${i.seasonCount > 1 ? 's' : ''}` : fmtRun(i.runtime)].filter(Boolean).join(' · ');
+  return `<a class="card" href="${href}" aria-label="${esc(i.title)}">
+    <div class="poster" style="--c:${bg};--f:${fg}">
+      <span class="ph-kind">${kindLabel(i)}</span><span class="ph-title">${esc(i.title)}</span>
+      ${imgTag(i.poster)}${i.tag ? `<span class="tag tagpos">${esc(i.tag)}</span>` : ''}
+      ${i.progress && !i.progress.done && i.progress.dur ? `<div class="bar"><i style="width:${Math.min(100, 100 * i.progress.pos / i.progress.dur)}%"></i></div>` : ''}
+    </div>${opts.noSub ? '' : `<span class="sub">${esc(sub)}</span>`}</a>`;
+}
+function wideCard(i, opts = {}) {
+  const [bg, fg] = pal(i.showId || i.id);
+  const p = i.progress; const pct = p && p.dur && !p.done ? Math.min(100, 100 * p.pos / p.dur) : 0;
+  const name = i.type === 'episode' ? i.showTitle : i.title;
+  const sub = i.type === 'episode' ? `${epCode(i)} · ${i.title}` : i.type === 'video' ? i.album : i.year;
+  const left = p && p.dur && !p.done ? `${Math.max(1, Math.round((p.dur - p.pos) / 60))}m left` : fmtRun(i.runtime);
+  const href = opts.href || `/watch/${i.id}`;
+  return `<a class="wide" href="${href}" aria-label="${esc(name)} ${esc(sub || '')}">
+    <div class="thumb" style="--c:${bg};--f:${fg}"><span class="ph-title">${esc(name)}</span>${imgTag(i.thumb || i.backdrop)}
+    ${pct ? `<div class="bar"><i style="width:${pct}%"></i></div>` : ''}</div>
+    <div class="line"><span>${esc(sub || name)}</span><span class="muted">${esc(left || '')}</span></div></a>`;
+}
+function topCard(i, n) {
+  const [bg, fg] = pal(i.id);
+  return `<a class="topcard" href="/title/${i.id}" aria-label="Number ${n}: ${esc(i.title)}"><span class="num" aria-hidden="true">${n}</span>
+    <div class="poster" style="--c:${bg};--f:${fg}"><span class="ph-kind">${kindLabel(i)}</span><span class="ph-title">${esc(i.title)}</span>${imgTag(i.poster)}</div></a>`;
+}
+function row(r) {
+  const items = r.kind === 'wide' ? r.items.map((i) => wideCard(i, r.id === 'home' ? {} : {})).join('') : r.kind === 'top' ? r.items.map((i, n) => topCard(i, n + 1)).join('') : r.items.map((i) => posterCard(i)).join('');
+  const more = { shows: '/shows', movies: '/movies', home: '/home-videos', list: '/my', continue: '/my', recent: '/new' }[r.id];
+  return `<section class="rowsec" aria-label="${esc(r.title)}"><div class="rowhead"><h2>${esc(r.title)}</h2>${more ? `<a href="${more}">See all</a>` : ''}</div><div class="scroller">${items}</div></section>`;
+}
+
+// ---------- layout ----------
+const NAV = [['/', 'Home'], ['/shows', 'Shows'], ['/movies', 'Movies'], ['/home-videos', 'Home Videos'], ['/new', 'New & Hot'], ['/my', 'My Lumenflix']];
+function shell(html, active) {
+  const me = S.me;
+  return `<header class="top"><a class="logo" href="/">${I.logo()}lumenflix</a>
+    <nav class="nav" aria-label="Main">${NAV.filter(([h]) => h !== '/home-videos' || S.server.libraries?.some((l) => l.type === 'home' && l.count)).map(([h, t]) => `<a href="${h}" class="${active === h ? 'on' : ''}">${esc(t)}</a>`).join('')}</nav>
+    <span class="spacer"></span>
+    <a class="iconbtn" href="/search" aria-label="Search">${I.search(20)}</a>
+    <a class="iconbtn hide-sm" href="/settings" aria-label="Settings">${I.gear(20)}</a>
+    <a class="avatar" href="/profiles" aria-label="Switch profile, now ${esc(me?.name)}" style="background:${esc(me?.color)}">${esc((me?.name || '?')[0])}</a>
+  </header><main>${html}</main>
+  <nav class="tabs" aria-label="Main">${[['/', 'Home', I.home], ['/clips', 'Clips', I.clips], ['/new', 'New & Hot', I.fire], ['/search', 'Search', I.search], ['/my', 'My Lumenflix', I.user]].map(([h, t, ic]) => `<a href="${h}" class="${active === h ? 'on' : ''}">${ic(22)}${esc(t)}</a>`).join('')}</nav>`;
+}
+function render(html, active, title) { cleanup(); app.innerHTML = shell(html, active); document.title = title ? `${title} · Lumenflix` : 'Lumenflix'; window.scrollTo(0, 0); }
+let cleanups = []; function cleanup() { cleanups.forEach((f) => { try { f(); } catch {} }); cleanups = []; }
+const loading = () => `<div class="wrap"><p class="muted">Loading…</p></div>`;
+
+// ---------- router ----------
+const routes = [];
+const on = (re, fn) => routes.push([re, fn]);
+function go(path, replace) { if (replace) history.replaceState({}, '', path); else history.pushState({}, '', path); route(); }
+async function route() {
+  const u = new URL(location.href); const p = u.pathname;
+  if (!S.me && p !== '/profiles') return go('/profiles', true);
+  for (const [re, fn] of routes) { const m = p.match(re); if (m) { try { await fn(m, u.searchParams); } catch (e) { if (e.message !== 'Pick a profile') { render(`<div class="wrap"><div class="empty">${esc(e.message)}</div></div>`); } } return; } }
+  go('/', true);
+}
+window.addEventListener('popstate', route);
+document.addEventListener('click', (e) => {
+  const a = e.target.closest('a[href]');
+  if (a && a.origin === location.origin && !a.hasAttribute('download') && !a.target && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+    const path = a.getAttribute('href');
+    if (path.startsWith('/') && !path.startsWith('/stream') && !path.startsWith('/subs')) { e.preventDefault(); go(path); }
+  }
+});
+
+// ---------- profiles ----------
+const COLORS = ['#3B6E8F', '#8F4F6E', '#4F8F5E', '#B07A2A', '#6A5ACD', '#C9553F', '#2F7F86', '#7A6A55'];
+on(/^\/profiles$/, async (m, q) => {
+  cleanup(); document.title = 'Who’s watching? · Lumenflix';
+  const st = await api('/api/state'); Object.assign(S, { profiles: st.profiles, server: st }); S.me = st.profile;
+  const manage = q.get('manage') === '1';
+  if (!S.profiles.length) {
+    app.innerHTML = `<div class="who"><span class="logo" style="font-size:30px">${I.logo(34)}lumenflix</span><h1>Welcome. Let’s make the first profile.</h1>
+      <p class="muted" style="max-width:520px;margin:0">This first profile is the admin: it can change settings and add profiles for everyone else in the house.</p>
+      <button class="btn primary" id="first">Create profile</button></div>`;
+    $('#first').onclick = () => editProfile(null, true);
+    return;
+  }
+  const canAdd = S.me?.admin;
+  app.innerHTML = `<div class="who"><span class="logo" style="font-size:30px">${I.logo(34)}lumenflix</span>
+    <h1>${manage ? 'Manage profiles' : 'Who’s watching?'}</h1>
+    <div class="people">${S.profiles.map((p) => `<button class="pbtn" data-id="${p.id}"><span class="face" style="background:${esc(p.color)}">${esc(p.name[0])}${p.hasPin ? `<span class="lock" aria-label="PIN protected">${I.lock(15)}</span>` : ''}${manage ? `<span class="lock" style="left:8px;right:auto" aria-hidden="true">${I.gear(15)}</span>` : ''}</span><span class="nm">${esc(p.name)}</span><span class="muted" style="font-size:13px;min-height:16px">${p.kids ? 'Kids' : p.admin ? 'Admin' : ''}</span></button>`).join('')}
+    ${canAdd ? `<button class="pbtn" id="add"><span class="face" style="border:2px dashed #3A3A40;color:var(--muted)">${I.plus(40)}</span><span class="nm muted">Add profile</span><span style="min-height:16px"></span></button>` : ''}</div>
+    <div class="row-h" style="justify-content:center">${S.me ? `<a class="btn" href="${manage ? '/profiles' : '/profiles?manage=1'}">${manage ? 'Done' : 'Manage profiles'}</a>` : ''}</div>
+    <p class="muted" style="margin:0;font-size:14px">Streaming from ${esc(st.serverName)} on your home network</p></div>`;
+  $$('.pbtn[data-id]').forEach((b) => b.onclick = () => { const p = S.profiles.find((x) => x.id === b.dataset.id); if (manage) { if (S.me?.admin || S.me?.id === p.id) editProfile(p); else toast('Only an admin can change other profiles'); } else pick(p); });
+  $('#add')?.addEventListener('click', () => editProfile(null));
+  $('.pbtn')?.focus();
+});
+async function pick(p) {
+  let pin = '';
+  if (p.hasPin) {
+    pin = await dialog(`<h2>Enter ${esc(p.name)}’s PIN</h2><form id="pf" class="stack"><div class="pin">${[0, 1, 2, 3].map((i) => `<input inputmode="numeric" maxlength="1" pattern="[0-9]" aria-label="PIN digit ${i + 1}" ${i ? '' : 'autofocus'}>`).join('')}</div><p class="muted" id="perr" style="margin:0;min-height:20px;text-align:center"></p><div class="row-h" style="justify-content:flex-end"><button type="button" class="btn" data-close>Cancel</button></div></form>`, (box, close) => {
+      const ins = $$('.pin input', box);
+      ins.forEach((inp, i) => {
+        inp.addEventListener('input', () => { inp.value = inp.value.replace(/\D/g, ''); if (inp.value && ins[i + 1]) ins[i + 1].focus(); if (ins.every((x) => x.value)) close(ins.map((x) => x.value).join('')); });
+        inp.addEventListener('keydown', (e) => { if (e.key === 'Backspace' && !inp.value && ins[i - 1]) ins[i - 1].focus(); });
+      });
+    });
+    if (pin == null) return;
+  }
+  try { S.me = await post('/api/select', { id: p.id, pin }); await loadState(); go('/'); }
+  catch (e) { toast(e.message); }
+}
+async function editProfile(p, first = false) {
+  const isNew = !p; p = p || { name: '', color: COLORS[S.profiles.length % COLORS.length], maturity: 18, kids: false };
+  const admin = first || S.me?.admin;
+  const res = await dialog(`<h2>${isNew ? 'New profile' : 'Edit ' + esc(p.name)}</h2>
+    <form id="ef" class="stack">
+      <label class="field">Name<input name="name" required maxlength="30" value="${esc(p.name)}" autofocus></label>
+      <div class="field">Colour<div class="swatches">${COLORS.map((c) => `<button type="button" class="swatch ${c === p.color ? 'on' : ''}" data-c="${c}" style="background:${c}" aria-label="Colour ${c}"></button>`).join('')}</div></div>
+      ${admin && !first ? `<label class="row-h" style="font-size:15px"><input type="checkbox" name="kids" ${p.kids ? 'checked' : ''}> Kids profile (only shows titles rated 7+ and younger)</label>
+      <label class="field">Maturity rating<select name="maturity">${[[7, 'Kids — 7+ and younger'], [13, 'Teens — up to 13+'], [16, 'Older teens — up to 16+'], [18, 'All ratings']].map(([v, t]) => `<option value="${v}" ${+p.maturity === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      ${!isNew && p.id !== S.me?.id ? `<label class="row-h" style="font-size:15px"><input type="checkbox" name="admin" ${p.admin ? 'checked' : ''}> Admin (can change settings)</label>` : ''}` : ''}
+      <label class="field">${isNew ? 'PIN (optional, 4 digits)' : p.hasPin ? 'New PIN (leave empty to keep, type 0000 to remove)' : 'PIN (optional, 4 digits)'}<input name="pin" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" autocomplete="off"></label>
+      <p class="muted" style="margin:0;font-size:13px">Tip: put PINs on grown-up profiles so kids can’t switch out of theirs.</p>
+      <div class="row-h">${!isNew && admin && p.id !== S.me?.id ? `<button type="button" class="btn" id="del">${I.trash(18)}Remove</button>` : ''}<span class="spacer"></span><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Save</button></div>
+    </form>`, (box, close) => {
+    let color = p.color;
+    $$('.swatch', box).forEach((s) => s.onclick = () => { color = s.dataset.c; $$('.swatch', box).forEach((x) => x.classList.toggle('on', x === s)); });
+    $('#del', box)?.addEventListener('click', async () => { if (confirm(`Remove ${p.name}? Their list and history will be deleted.`)) { await api('/api/profiles/' + p.id, { method: 'DELETE' }); close('deleted'); } });
+    $('#ef', box).onsubmit = (e) => { e.preventDefault(); const f = new FormData(e.target); const pin = f.get('pin'); if (pin && !/^\d{4}$/.test(pin)) return toast('PIN must be 4 digits'); close({ name: f.get('name'), color, kids: f.get('kids') === 'on', maturity: +(f.get('maturity') || p.maturity || 18), admin: f.get('admin') === 'on', ...(pin ? { pin: pin === '0000' ? '' : pin } : {}) }); };
+  });
+  if (!res) return;
+  if (res !== 'deleted') {
+    try { if (isNew) await post('/api/profiles', res); else await api('/api/profiles/' + p.id, { method: 'PUT', body: res }); } catch (e) { return toast(e.message); }
+  }
+  if (first) { await loadState(); return go('/'); }
+  route();
+}
+async function loadState() { const st = await api('/api/state'); S.server = st; S.profiles = st.profiles; S.me = st.profile; S.prefs = st.prefs || {}; }
+
+// ---------- home ----------
+on(/^\/$/, async () => {
+  render(loading(), '/');
+  const h = await api('/api/home');
+  const hero = h.hero;
+  const heroArt = hero ? (!S.lite && hero.backdrop ? `background-image:url('${hero.backdrop}')` : '') : '';
+  const lib = S.server.libraries || [];
+  const empty = !h.rows.some((r) => r.items.length);
+  render(`<div class="wrap">
+    ${h.notices.map((n) => `<div class="notice">${I.bell(20)}<span style="flex:1"><b>${esc(n.title)}</b> is now on your server.</span><a class="btn small primary" href="/title/${n.itemId}">Take a look</a><button class="btn small" data-dismiss="${n.id}">Dismiss</button></div>`).join('')}
+    ${hero ? `<section class="hero" aria-label="Featured"><div class="copy"><span class="eyebrow">${esc(hero.tag || 'From your library')}</span><h1>${esc(hero.title)}</h1>
+      <div class="meta">${[hero.year, hero.type === 'show' ? `${hero.seasonCount} season${hero.seasonCount > 1 ? 's' : ''}` : fmtRun(hero.runtime), hero.genres.slice(0, 2).join(', '), hero.rating].filter(Boolean).map((x) => `<span>${esc(x)}</span>`).join('<span>·</span>')}</div>
+      ${h.heroPlot ? `<p>${esc(h.heroPlot)}</p>` : ''}
+      <div class="row-h"><a class="btn primary" href="/title/${hero.id}?play=1">${I.play()}Play</a><a class="btn" href="/title/${hero.id}">Details</a></div></div>
+      <div class="art" style="--tint:${pal(hero.id)[0]};${heroArt}"></div></section>` : ''}
+    ${empty ? `<div class="empty"><h2 style="color:var(--text);margin-bottom:10px">Your library is empty</h2>Lumenflix is looking in: ${lib.map((l) => `<br><code>${esc(l.path)}</code> ${l.ok ? '' : '(folder not found)'}`).join('')}<br><br>Add videos there, then use <a href="/settings" style="color:var(--accent)">Settings › Scan now</a>.</div>` : ''}
+    ${h.rows.filter((r) => r.items.length).map(row).join('')}
+    ${statusStrip()}
+  </div>`, '/');
+  $$('[data-dismiss]').forEach((b) => b.onclick = async () => { await post('/api/remind/' + b.dataset.dismiss); b.closest('.notice').remove(); });
+});
+function statusStrip() {
+  const libs = S.server.libraries || [];
+  return `<footer class="panel row-h" style="padding:18px 22px;font-size:14px;justify-content:space-between"><span class="row-h"><span class="dot"></span><b>${esc(S.server.serverName || 'Lumenflix')} · online</b></span>
+    <span class="muted">${libs.map((l) => `${esc(l.name)} ${l.count}`).join(' · ')}</span><span class="muted">Last library scan: ${S.server.lastScan ? new Date(S.server.lastScan).toLocaleString() : '—'}</span></footer>`;
+}
+
+// ---------- browse ----------
+const BROWSE = { '/shows': ['show', 'Shows'], '/movies': ['movie', 'Movies'], '/home-videos': ['video', 'Home Videos'] };
+on(/^\/(shows|movies|home-videos)$/, async (m, q) => {
+  const [type, title] = BROWSE['/' + m[1]];
+  render(loading(), '/' + m[1], title);
+  const genre = q.get('genre') || '', sort = q.get('sort') || 'added';
+  const d = await api(`/api/browse?type=${type}&genre=${encodeURIComponent(genre)}&sort=${sort}`);
+  const link = (g, s) => `/${m[1]}?${new URLSearchParams({ ...(g ? { genre: g } : {}), sort: s })}`;
+  render(`<div class="wrap"><div class="row-h"><h1 style="font-size:36px">${title}</h1><span class="spacer"></span>
+    <label class="field" style="flex-direction:row;align-items:center;gap:10px">Sort<select id="sort" class="input"><option value="added" ${sort === 'added' ? 'selected' : ''}>Recently added</option><option value="az" ${sort === 'az' ? 'selected' : ''}>A–Z</option><option value="year" ${sort === 'year' ? 'selected' : ''}>Newest year</option></select></label></div>
+    ${d.genres.length > 1 ? `<div class="row-h">${['', ...d.genres].map((g) => `<a class="chip ${g === genre ? 'on' : ''}" style="display:inline-flex;align-items:center" href="${link(g, sort)}">${esc(g || 'All')}</a>`).join('')}</div>` : ''}
+    ${d.items.length ? `<div class="grid">${d.items.map((i) => type === 'video' ? wideCard(i) : posterCard(i)).join('')}</div>` : `<div class="empty">Nothing here yet.</div>`}</div>`, '/' + m[1], title);
+  $('#sort').onchange = (e) => go(link(genre, e.target.value), true);
+});
+
+// ---------- title ----------
+on(/^\/title\/(\w+)$/, async (m, q) => {
+  render(loading(), '');
+  const it = await api('/api/item/' + m[1]);
+  if (q.get('play') === '1') { const t = it.type === 'show' ? it.next : null; return go(it.type === 'show' ? (t ? `/watch/${t.id}${t.pos ? '?t=' + Math.floor(t.pos) : ''}` : '/title/' + it.id) : `/watch/${it.id}${it.progress && !it.progress.done && it.progress.pos > 30 ? '?t=' + Math.floor(it.progress.pos) : ''}`, true); }
+  const [bg, fg] = pal(it.id);
+  const resume = it.type === 'show' ? it.next : (it.progress && !it.progress.done && it.progress.pos > 30 ? { id: it.id, pos: it.progress.pos } : { id: it.id, pos: 0 });
+  const playLabel = it.type === 'show' ? (resume && (resume.pos > 30 || resume.season > 1 || resume.episode > 1) ? `${resume.pos > 30 ? 'Resume' : 'Play'} S${resume.season} E${resume.episode}` : 'Play S1 E1') : resume.pos ? `Resume from ${fmtT(resume.pos)}` : 'Play';
+  const playHref = resume ? `/watch/${resume.id}${resume.pos > 30 ? '?t=' + Math.floor(resume.pos) : ''}` : '#';
+  const seasons = it.type === 'show' ? [...new Set(it.episodes.map((e) => e.season))] : [];
+  const curSeason = +(q.get('s') || resume?.season || seasons[0] || 1);
+  const v = it.video; const subs = it.subs || []; const auds = it.audio || [];
+  const fileItem = it.type === 'show' ? null : it;
+  const meta = [it.year, it.type === 'show' ? `${it.seasonCount} season${it.seasonCount > 1 ? 's' : ''}` : fmtRun(it.runtime), it.genres.slice(0, 3).join(', '), it.rating].filter(Boolean);
+  const bgStyle = `--tint:${S.tint ? bg : '#141417'};${!S.lite && it.backdrop ? `background-image:url('${it.backdrop}')` : ''}`;
+  render(`<section class="thero" style="${bgStyle}"><div class="in">
+      <div class="poster hide-phone" style="--c:${bg};--f:${fg}"><span class="ph-kind">${kindLabel(it)}</span><span class="ph-title">${esc(it.title)}</span>${imgTag(it.poster)}</div>
+      <div class="stack" style="flex:1 1 480px;gap:16px"><h1>${esc(it.title)}</h1>
+        <div class="meta" style="color:var(--soft)">${meta.map((x) => `<span>${esc(x)}</span>`).join('<span>·</span>')}${v ? `<span class="badge">${esc(vidLabel(v))}</span>` : ''}${it.tag ? `<span class="tag">${esc(it.tag)}</span>` : ''}</div>
+        ${it.tagline ? `<p class="soft" style="margin:0;font-style:italic">${esc(it.tagline)}</p>` : ''}
+        <div class="row-h" style="margin-top:6px">
+          <a class="btn primary" href="${playHref}">${I.play()}${esc(playLabel)}</a>
+          ${it.hasTrailer ? `<button class="btn" id="trailer">Trailer</button>` : ''}
+          <button class="btn ${it.inList ? 'on' : ''}" id="list" aria-pressed="${it.inList}">${it.inList ? I.check(18) + 'In My List' : I.plus(18) + 'My List'}</button>
+          <div class="rate" role="group" aria-label="Rate this">${[[-1, I.thumbDown(18), 'Not for me'], [1, I.thumbUp(18), 'I like this'], [2, I.heart(18), 'Love this']].map(([r, ic, l]) => `<button class="iconbtn ${it.myRating === r ? 'on' : ''}" data-rate="${r}" aria-label="${l}" aria-pressed="${it.myRating === r}" title="${l}" style="${it.myRating === r ? 'background:var(--accent);color:var(--on-accent);border-color:var(--accent)' : ''}">${ic}</button>`).join('')}</div>
+          <button class="iconbtn" id="watched" aria-label="Mark as watched" title="Mark as watched">${I.check(20)}</button>
+          ${fileItem ? `<a class="iconbtn" href="/stream/${it.id}?dl=1" download aria-label="Download file" title="Download to this device">${I.down(20)}</a>` : ''}
+        </div></div></div></section>
+    <div class="wrap"><div class="tcols"><div class="main">
+      ${it.plot ? `<p style="margin:0;font-size:18px;line-height:1.6;color:var(--soft);max-width:780px">${esc(it.plot)}</p>` : ''}
+      ${it.type === 'show' ? `<section class="stack"><div class="row-h"><h2 style="font-size:24px">Episodes</h2><span class="spacer"></span>${seasons.length > 1 ? `<select class="input" id="season" aria-label="Season">${seasons.map((s) => `<option value="${s}" ${s === curSeason ? 'selected' : ''}>${s === 0 ? 'Specials' : 'Season ' + s}</option>`).join('')}</select>` : ''}</div>
+        <div class="eps">${it.episodes.filter((e) => e.season === curSeason).map((e) => { const p = e.progress; const pct = p && p.dur ? (p.done ? 100 : 100 * p.pos / p.dur) : 0; return `<a class="ep" href="/watch/${e.id}${p && !p.done && p.pos > 30 ? '?t=' + Math.floor(p.pos) : ''}">
+          <div class="thumb" style="--c:${bg};--f:${fg}"><span class="ph-title" style="font-size:16px">E${e.episode}</span>${imgTag(e.thumb)}${pct ? `<div class="bar"><i style="width:${pct}%"></i></div>` : ''}</div>
+          <div class="t"><b>${e.episode}. ${esc(e.title)}</b><span class="muted" style="font-size:13px">${esc(fmtRun(e.runtime))}${p?.done ? ' · Watched' : ''}</span>${e.plot ? `<p>${esc(e.plot)}</p>` : ''}</div></a>`; }).join('')}</div></section>` : ''}
+      ${it.cast?.length ? `<section class="stack"><h2 style="font-size:22px">Cast</h2><div class="cast">${it.cast.slice(0, 10).map((c) => `<div class="person"><span class="face" aria-hidden="true">${esc(c.name.split(' ').map((x) => x[0]).slice(0, 2).join(''))}</span><span>${esc(c.name)}</span>${c.role ? `<span class="muted" style="font-size:13px">${esc(c.role)}</span>` : ''}</div>`).join('')}</div></section>` : ''}
+      ${it.similar?.length ? `<section class="rowsec"><div class="rowhead"><h2 style="font-size:22px">More like this</h2></div><div class="scroller">${it.similar.map((s) => posterCard(s)).join('')}</div></section>` : ''}
+    </div>
+    ${fileItem ? `<aside class="panel stack"><h2 style="font-size:18px">File info</h2><dl class="info">
+      ${v ? `<dt>Video</dt><dd>${esc([vidLabel(v), (v.codec || '').toUpperCase()].filter(Boolean).join(' · '))}</dd>` : ''}
+      ${auds.length ? `<dt>Audio</dt><dd>${auds.map((a) => esc(`${a.lang}${a.ch ? ' ' + (a.ch >= 6 ? '5.1' : a.ch === 2 ? '2.0' : a.ch === 1 ? 'mono' : a.ch + 'ch') : ''}${a.ad ? ' (audio description)' : ''}`)).join(', ')}</dd>` : ''}
+      <dt>Subtitles</dt><dd>${subs.length ? subs.map((s) => esc(s.lang + (s.sdh ? ' [CC]' : ''))).join(', ') : 'None'}</dd>
+      <dt>Size</dt><dd>${esc(fmtSize(it.size))} · ${esc((it.container || '').toUpperCase())}</dd>
+      <dt>Playback</dt><dd style="color:${it.playback.mode === 'direct' ? 'var(--ok)' : 'var(--accent)'}">${it.playback.mode === 'direct' ? 'Plays straight from the file' : it.playback.mode === 'remux' ? 'Sound is converted while playing (light)' : 'Video is converted while playing (heavy)'}</dd>
+    </dl>${it.playback.warn ? `<p class="muted" style="margin:0;font-size:13px">${esc(it.playback.warn)}</p>` : ''}</aside>` : ''}
+    </div></div>`, '', it.title);
+  $('#list').onclick = async (e) => { const r = await post('/api/list/' + it.id); const b = e.currentTarget; b.classList.toggle('on', r.inList); b.setAttribute('aria-pressed', r.inList); b.innerHTML = r.inList ? I.check(18) + 'In My List' : I.plus(18) + 'My List'; toast(r.inList ? 'Added to My List' : 'Removed from My List'); };
+  $$('[data-rate]').forEach((b) => b.onclick = async () => { const r = await post('/api/rate/' + it.id, { r: +b.dataset.rate }); $$('[data-rate]').forEach((x) => { const onx = +x.dataset.rate === r.myRating; x.setAttribute('aria-pressed', onx); x.style.cssText = onx ? 'background:var(--accent);color:var(--on-accent);border-color:var(--accent)' : ''; }); toast(r.myRating === 2 ? 'Loved it — we’ll find more like this' : r.myRating ? 'Thanks, noted' : 'Rating removed'); });
+  $('#watched').onclick = async () => { await post('/api/watched/' + it.id, { watched: true }); toast('Marked as watched'); route(); };
+  $('#season')?.addEventListener('change', (e) => go(`/title/${it.id}?s=${e.target.value}`, true));
+  $('#trailer')?.addEventListener('click', () => { dialog(`<video src="/trailer/${it.id}" controls autoplay style="width:100%;border-radius:10px;background:#000"></video><div class="row-h" style="justify-content:flex-end"><button class="btn" data-close>Close</button></div>`); });
+});
+
+// ---------- player ----------
+on(/^\/watch\/(\w+)$/, async (m, q) => { cleanup(); const it = await api('/api/item/' + m[1]); mountPlayer(it, +(q.get('t') || 0)); });
+on(/^\/live\/(\d+)$/, async (m) => { cleanup(); const ch = (await api('/api/live'))[+m[1]]; if (!ch) return go('/new', true); mountPlayer({ id: 'live' + m[1], live: true, title: ch.name, liveIdx: +m[1], audio: [], subs: [], playback: { mode: 'live' } }, 0); });
+
+function mountPlayer(it, startT) {
+  document.title = `${it.type === 'episode' ? it.showTitle : it.title} · Lumenflix`;
+  const plan = it.playback || { mode: 'direct' };
+  const P = { mode: plan.mode === 'convert' ? 'convert' : plan.mode === 'remux' ? 'remux' : plan.mode === 'live' ? 'live' : 'direct', audio: 0, offset: 0, sub: null, speed: 1, ended: false, upnextShown: false };
+  const dur = () => it.duration || (P.mode === 'direct' && isFinite(v.duration) ? v.duration : 0);
+  const now = () => P.offset + (v.currentTime || 0);
+  const title = it.type === 'episode' ? it.showTitle : it.title;
+  const sub = it.type === 'episode' ? `${epCode(it)} · ${it.title}` : it.live ? 'Live TV' : [it.year, it.type === 'video' ? it.album : ''].filter(Boolean).join(' · ');
+  const canCast = 'remote' in HTMLMediaElement.prototype || 'webkitShowPlaybackTargetPicker' in HTMLMediaElement.prototype;
+  app.innerHTML = `<div class="player" id="pl" tabindex="-1">
+    <video id="v" playsinline preload="auto" crossorigin="use-credentials"></video>
+    <div class="ui">
+      <div class="shade-t"></div><div class="shade-b"></div>
+      <div class="ptop"><button class="pib" id="pback" aria-label="Back">${I.back(26)}</button>
+        <div class="ptitle"><b>${esc(title)}</b><span class="soft" style="font-size:15px">${esc(sub)}</span></div>
+        <span class="chipinfo hide-phone" id="pmode"></span></div>
+      <button class="skip" id="skip" hidden>Skip intro</button>
+      <div class="upnext" id="upnext" hidden></div>
+      <div class="popover" id="pop" hidden></div>
+      <div class="pbot">
+        ${it.live ? '' : `<div class="seek"><input type="range" id="seek" min="0" max="1" step="1" value="0" aria-label="Seek"><span id="ptime">0:00</span></div>`}
+        <div class="pctrl">
+          <button class="pib" id="pplay" aria-label="Play">${I.play(24)}</button>
+          ${it.live ? '' : `<button class="pib" id="prew" aria-label="Back 10 seconds">${I.rew(26)}</button><button class="pib" id="pfwd" aria-label="Forward 10 seconds">${I.fwd(26)}</button>`}
+          <button class="pib" id="pmute" aria-label="Mute">${I.vol(26)}</button>
+          <span class="spacer"></span>
+          ${it.live ? '' : `<button class="ppill hide-phone" id="pmoment">${I.mark(18)}Save moment</button><button class="ppill" id="pspeed" aria-label="Playback speed">1×</button>`}
+          ${it.type === 'episode' ? `<button class="pib" id="peps" aria-label="Episodes">${I.eps(26)}</button>` : ''}
+          ${it.live ? '' : `<button class="pib" id="pcc" aria-label="Audio and subtitles">${I.cc(26)}</button>`}
+          ${it.nextEpisode ? `<button class="pib" id="pnext" aria-label="Next episode">${I.next(26)}</button>` : ''}
+          ${canCast ? `<button class="pib" id="pcast" aria-label="Cast to TV">${I.cast(24)}</button>` : ''}
+          ${document.pictureInPictureEnabled ? `<button class="pib hide-phone" id="ppip" aria-label="Picture in picture">${I.pip(24)}</button>` : ''}
+          ${it.live ? '' : `<button class="pib" id="pmore" aria-label="More options">${I.more(24)}</button>`}
+          <button class="pib" id="pfull" aria-label="Full screen">${I.full(24)}</button>
+        </div></div></div></div>`;
+  const pl = $('#pl'), v = $('#v'), seek = $('#seek');
+  const modeText = () => ({ direct: 'Direct play · no converting', remux: 'Playing with converted sound', convert: 'Converting video (uses more power)', live: 'Live' }[P.mode]);
+  // subtitles: we load VTT ourselves so cue times can be shifted when playing a converted stream
+  let subCues = [];
+  const track = v.addTextTrack('subtitles', 'Subtitles', 'en'); track.mode = 'hidden';
+  function applyCues() {
+    for (const c of [...(track.cues || [])]) track.removeCue(c);
+    if (!P.sub) { track.mode = 'disabled'; return; }
+    for (const c of subCues) { const s = c.s - P.offset, e = c.e - P.offset; if (e > 0) { try { track.addCue(new VTTCue(Math.max(0, s), e, c.t)); } catch {} } }
+    track.mode = 'showing';
+  }
+  async function setSub(key) {
+    P.sub = key; subCues = [];
+    if (key) {
+      try {
+        const txt = await (await fetch(`/subs/${it.id}/${key}.vtt`, { credentials: 'same-origin' })).text();
+        const tc = (s) => { const p = s.trim().split(':').map(parseFloat); return p.length === 3 ? p[0] * 3600 + p[1] * 60 + p[2] : p[0] * 60 + p[1]; };
+        for (const block of txt.replace(/\r/g, '').split(/\n\n+/)) {
+          const lines = block.split('\n'); const i = lines.findIndex((l) => l.includes('-->')); if (i < 0) continue;
+          const [a, b] = lines[i].split('-->'); subCues.push({ s: tc(a), e: tc(b.split(' ').filter(Boolean)[0]), t: lines.slice(i + 1).join('\n').replace(/<[^>]+>/g, '') });
+        }
+      } catch { toast('Couldn’t load those subtitles'); P.sub = null; }
+    }
+    applyCues(); post('/api/prefs', { subLang: key ? (it.subs.find((s) => s.key === key)?.lang || '') : '' }).catch(() => {});
+  }
+  function load(t) {
+    P.ended = false;
+    if (P.mode === 'live') { v.src = `/live/${it.liveIdx}`; P.offset = 0; }
+    else if (P.mode === 'direct') { P.offset = 0; v.src = `/stream/${it.id}`; if (t) v.addEventListener('loadedmetadata', () => { v.currentTime = t; }, { once: true }); }
+    else { P.offset = Math.max(0, Math.floor(t)); v.src = `/stream/${it.id}/convert?t=${P.offset}&a=${P.audio}${P.mode === 'convert' ? '&full=1' : ''}`; }
+    v.playbackRate = P.speed;
+    v.play().catch(() => {}); applyCues(); $('#pmode').textContent = modeText();
+  }
+  function seekTo(t) {
+    t = Math.max(0, Math.min(dur() ? dur() - 1 : t, t));
+    if (P.mode === 'direct') v.currentTime = t; else if (P.mode !== 'live') load(t);
+  }
+  v.addEventListener('error', () => {
+    if (P.mode === 'direct' && S.server.hasFfmpeg && !it.live) { toast('This file needs its sound converted to play here. Switching…'); P.mode = 'remux'; load(now()); return; }
+    const code = v.error?.code;
+    showMsg(code === 4 ? (it.playback?.warn || 'This browser can’t play this file. Try audio conversion in Settings, or open it on another device.') : 'Playback stopped. The server may be busy converting another video.');
+  });
+  const showMsg = (t) => { let m = $('.msg', pl); if (!m) { m = document.createElement('div'); m.className = 'msg'; pl.append(m); } m.innerHTML = `<p style="margin:0">${esc(t)}</p><button class="btn" id="mback">Go back</button>`; $('#mback').onclick = exit; };
+  // progress reporting (every 10s, on pause, on leave)
+  let lastSent = 0;
+  const report = (force) => { if (it.live || !dur()) return; const t = now(); if (!force && Math.abs(t - lastSent) < 10) return; lastSent = t; const b = JSON.stringify({ id: it.id, pos: t, dur: dur() }); if (force && navigator.sendBeacon) navigator.sendBeacon('/api/progress', new Blob([b], { type: 'application/json' })); else post('/api/progress', JSON.parse(b)).catch(() => {}); };
+  v.addEventListener('pause', () => { report(true); $('#pplay').innerHTML = I.play(24); $('#pplay').setAttribute('aria-label', 'Play'); pl.classList.remove('idle'); });
+  v.addEventListener('play', () => { $('#pplay').innerHTML = I.pause(26); $('#pplay').setAttribute('aria-label', 'Pause'); poke(); });
+  v.addEventListener('timeupdate', () => {
+    const t = now(), d = dur();
+    if (seek && d) { seek.max = Math.floor(d); if (document.activeElement !== seek) seek.value = Math.floor(t); $('#ptime').textContent = `${fmtT(d - t)} left`; }
+    report(false);
+    const intro = it.intro; const sk = $('#skip');
+    if (sk) sk.hidden = !(intro && intro.introEnd > intro.introStart && t >= intro.introStart && t < intro.introEnd - 1);
+    if (it.nextEpisode && d && d - t < 25 && !P.upnextShown) showUpNext();
+  });
+  v.addEventListener('ended', () => { P.ended = true; report(true); if (it.nextEpisode) showUpNext(true); });
+  let countdown;
+  function showUpNext(atEnd) {
+    P.upnextShown = true; const n = it.nextEpisode; const box = $('#upnext');
+    const auto = S.prefs.autoplayNext !== false; let left = 10;
+    box.hidden = false;
+    const draw = () => { box.innerHTML = `<span class="muted" style="font-size:13px;font-weight:600;letter-spacing:1px">UP NEXT</span><b style="font-size:17px">S${n.season} · E${n.episode} · ${esc(n.title)}</b><div class="row-h"><button class="btn primary small" id="unplay">${I.play(14)}${auto && atEnd ? `Play in ${left}` : 'Play now'}</button><button class="btn small" id="unhide">Hide</button></div>`; $('#unplay').onclick = playNext; $('#unhide').onclick = () => { clearInterval(countdown); box.hidden = true; }; };
+    draw();
+    if (auto && atEnd) { clearInterval(countdown); countdown = setInterval(() => { left--; if (left <= 0) { clearInterval(countdown); playNext(); } else draw(); }, 1000); }
+  }
+  const playNext = () => { clearInterval(countdown); report(true); go(`/watch/${it.nextEpisode.id}`, true); };
+  // controls
+  const exit = () => { report(true); if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); history.length > 1 ? history.back() : go(it.type === 'episode' ? '/title/' + it.showId : '/title/' + it.id); };
+  $('#pback').onclick = exit;
+  $('#pplay').onclick = () => v.paused ? v.play() : v.pause();
+  $('#prew') && ($('#prew').onclick = () => seekTo(now() - 10));
+  $('#pfwd') && ($('#pfwd').onclick = () => seekTo(now() + 10));
+  $('#pmute').onclick = () => { v.muted = !v.muted; $('#pmute').innerHTML = v.muted ? I.mute(26) : I.vol(26); };
+  $('#skip').onclick = () => seekTo(it.intro.introEnd);
+  $('#pnext') && ($('#pnext').onclick = playNext);
+  $('#peps') && ($('#peps').onclick = () => { report(true); go('/title/' + it.showId + '?s=' + it.season); });
+  $('#pfull').onclick = () => document.fullscreenElement ? document.exitFullscreen() : pl.requestFullscreen?.().catch(() => {});
+  $('#ppip') && ($('#ppip').onclick = () => document.pictureInPictureElement ? document.exitPictureInPicture() : v.requestPictureInPicture().catch(() => toast('Picture in picture isn’t available')));
+  $('#pcast') && ($('#pcast').onclick = () => { if (v.remote) v.remote.prompt().catch((e) => toast(e.name === 'NotSupportedError' ? 'No cast devices found on your network' : 'Casting was cancelled')); else v.webkitShowPlaybackTargetPicker(); });
+  $('#pmoment') && ($('#pmoment').onclick = async () => { await post('/api/moments', { id: it.id, t: now() }); toast(`Saved moment at ${fmtT(now())}`); });
+  if (seek) { seek.oninput = () => { $('#ptime').textContent = fmtT(+seek.value); }; seek.onchange = () => seekTo(+seek.value); }
+  const pop = $('#pop');
+  const togglePop = (html, bind) => { if (!pop.hidden && pop.dataset.k === html.slice(0, 40)) { pop.hidden = true; return; } pop.innerHTML = html; pop.dataset.k = html.slice(0, 40); pop.hidden = false; bind?.(pop); $('button', pop)?.focus(); };
+  $('#pspeed') && ($('#pspeed').onclick = () => togglePop(`<div class="colm"><b>SPEED</b>${[0.5, 0.75, 1, 1.25, 1.5, 2].map((s) => `<button class="opt ${s === P.speed ? 'on' : ''}" data-s="${s}">${s}×</button>`).join('')}</div>`, (p) => $$('[data-s]', p).forEach((b) => b.onclick = () => { P.speed = +b.dataset.s; v.playbackRate = P.speed; $('#pspeed').textContent = P.speed + '×'; pop.hidden = true; })));
+  $('#pcc') && ($('#pcc').onclick = () => togglePop(`<div class="colm"><b>AUDIO</b>${(it.audio.length ? it.audio : [{ i: 0, lang: 'Default' }]).map((a) => `<button class="opt ${a.i === P.audio ? 'on' : ''}" data-a="${a.i}">${esc(a.lang)}${a.ch >= 6 ? ' 5.1' : ''}${a.ad ? ' · Audio description' : ''}${a.title && !a.ad ? ' · ' + esc(a.title) : ''}</button>`).join('')}</div>
+    <div class="colm"><b>SUBTITLES</b><button class="opt ${!P.sub ? 'on' : ''}" data-sub="">Off</button>${it.subs.map((s) => `<button class="opt ${P.sub === s.key ? 'on' : ''}" data-sub="${s.key}">${esc(s.lang)}${s.sdh ? ' [CC]' : ''}${s.forced ? ' (forced)' : ''}</button>`).join('')}</div>`, (p) => {
+    $$('[data-a]', p).forEach((b) => b.onclick = () => { const a = +b.dataset.a; if (a === P.audio) return; if (!S.server.hasFfmpeg) return toast('Switching audio needs ffmpeg on the server'); P.audio = a; if (P.mode === 'direct') P.mode = 'remux'; if (a === 0 && plan.mode === 'direct') P.mode = 'direct'; load(now()); pop.hidden = true; });
+    $$('[data-sub]', p).forEach((b) => b.onclick = () => { setSub(b.dataset.sub || null); pop.hidden = true; });
+  }));
+  $('#pmore') && ($('#pmore').onclick = () => togglePop(`<div class="colm"><b>INTRO</b>${S.me.kids ? '<span class="muted">Ask a grown-up to set intro marks.</span>' : `<button class="opt" data-m="start">Intro starts here (${fmtT(now())})</button><button class="opt" data-m="end">Intro ends here (${fmtT(now())})</button>${it.intro ? '<button class="opt" data-m="clear">Clear intro marks</button>' : ''}<span class="muted" style="font-size:13px;max-width:240px">${it.type === 'episode' ? 'Applies to every episode of this show.' : 'Applies to this video.'}</span>`}</div>
+    <div class="colm"><b>PLAYBACK</b><span class="muted" style="font-size:13px">${esc(modeText())}</span>${it.video ? `<span class="muted" style="font-size:13px">${esc(vidLabel(it.video) + ' ' + (it.video.codec || '').toUpperCase())}</span>` : ''}<a class="opt" href="/stream/${it.id}?dl=1" download>Download file</a></div>`, (p) => {
+    $$('[data-m]', p).forEach((b) => b.onclick = async () => {
+      const cur = it.intro || { introStart: 0, introEnd: 0 }; const k = b.dataset.m;
+      const body = k === 'clear' ? { clear: true } : k === 'start' ? { introStart: now(), introEnd: Math.max(cur.introEnd, now() + 30) } : { introStart: Math.min(cur.introStart, now() - 1), introEnd: now() };
+      const r = await post('/api/markers/' + it.id, body); it.intro = r.introEnd ? r : null; pop.hidden = true; toast(k === 'clear' ? 'Intro marks cleared' : k === 'start' ? 'Intro start saved' : 'Intro end saved — Skip intro will now appear');
+    });
+  }));
+  // auto-hide controls
+  let idleT; const poke = () => { pl.classList.remove('idle'); clearTimeout(idleT); idleT = setTimeout(() => { if (!v.paused && pop.hidden) pl.classList.add('idle'); }, 3000); };
+  pl.addEventListener('mousemove', poke); pl.addEventListener('touchstart', poke, { passive: true });
+  v.addEventListener('click', () => { if (pl.classList.contains('idle')) return poke(); v.paused ? v.play() : v.pause(); });
+  const keys = (e) => {
+    if (e.target.closest('.dialog')) return;
+    poke();
+    const k = e.key;
+    if (k === ' ' || k === 'k' || k === 'MediaPlayPause') { if (e.target.tagName === 'BUTTON' && k === ' ') return; e.preventDefault(); v.paused ? v.play() : v.pause(); }
+    else if ((k === 'ArrowLeft' || k === 'ArrowRight') && (e.target === pl || e.target === v || e.target === document.body || e.target === seek)) { e.preventDefault(); seekTo(now() + (k === 'ArrowLeft' ? -10 : 10)); }
+    else if (k === 'f') $('#pfull').click();
+    else if (k === 'm') $('#pmute').click();
+    else if (k === 'Escape' || k === 'Backspace' && e.target.tagName !== 'INPUT') { if (!pop.hidden) { pop.hidden = true; return; } if (!document.fullscreenElement) { e.preventDefault(); exit(); } }
+  };
+  document.addEventListener('keydown', keys);
+  const onHide = () => report(true); window.addEventListener('pagehide', onHide);
+  cleanups.push(() => { report(true); clearInterval(countdown); clearTimeout(idleT); document.removeEventListener('keydown', keys); window.removeEventListener('pagehide', onHide); v.pause(); v.removeAttribute('src'); v.load(); });
+  // start
+  if (P.mode === 'convert') toast('This video is being converted on the server, which uses more power.');
+  if (plan.warn) toast(plan.warn);
+  const pref = S.prefs.subLang; if (pref) { const s = it.subs.find((x) => x.lang === pref); if (s) setSub(s.key); }
+  load(startT); pl.focus(); poke();
+}
+
+// ---------- search ----------
+on(/^\/search$/, async (m, q) => {
+  const facets = await api('/api/facets').catch(() => ({ audio: [], subs: [], genres: [] }));
+  const f = Object.fromEntries(['q', 'type', 'audio', 'subs', 'access', 'maxRating', 'maxMin', 'genre'].map((k) => [k, q.get(k) || '']));
+  const sel = (name, label, opts) => `<label class="field">${label}<select name="${name}"><option value="">Any</option>${opts.map(([v, t]) => `<option value="${esc(v)}" ${f[name] === String(v) ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></label>`;
+  render(`<div class="wrap"><form id="sf" class="stack" role="search">
+      <label for="q" style="font-family:var(--display);font-size:clamp(24px,3vw,32px)">What are you in the mood for?</label>
+      <div class="row-h" style="flex-wrap:nowrap;min-height:64px;padding:0 18px;border-radius:16px;background:var(--panel);border:2px solid var(--accent)">${I.search(22)}
+        <input id="q" name="q" value="${esc(f.q)}" placeholder="Try “something funny under 90 minutes”" autocomplete="off" style="flex:1;min-width:0;height:60px;border:none;background:transparent;font-size:18px;outline:none">
+        ${'webkitSpeechRecognition' in window || 'SpeechRecognition' in window ? `<button type="button" class="iconbtn" id="mic" aria-label="Search by voice" style="border:none;background:#1E1E22">${I.mic(20)}</button>` : ''}</div>
+      <div class="row-h"><span class="muted" style="font-size:14px">Try:</span>${['A dark mystery that’s not too long', 'Family movie night', 'Our videos from ' + (new Date().getFullYear() - 1), 'Shows I haven’t finished', 'Something scary'].map((s) => `<button type="button" class="chip" data-try="${esc(s)}">${esc(s)}</button>`).join('')}</div>
+      <details ${['type', 'audio', 'subs', 'access', 'maxRating', 'maxMin', 'genre'].some((k) => f[k]) ? 'open' : ''}><summary class="muted" style="cursor:pointer;padding:6px 0">Filters: language, accessibility, length, rating</summary>
+      <div class="row-h panel" style="margin-top:10px;align-items:flex-end">
+        ${sel('type', 'Type', [['movie', 'Movies'], ['show', 'Shows'], ['video', 'Home videos']])}
+        ${sel('genre', 'Genre', facets.genres.map((g) => [g, g]))}
+        ${sel('audio', 'Audio in', facets.audio.map((g) => [g, g]))}
+        ${sel('subs', 'Subtitles in', facets.subs.map((g) => [g, g]))}
+        ${sel('access', 'Accessibility', [['ad', 'Audio description'], ['sdh', 'Subtitles for deaf & hard of hearing']])}
+        ${sel('maxMin', 'Length', [[30, 'Under 30 min'], [60, 'Under 1 hour'], [90, 'Under 90 min'], [120, 'Under 2 hours']])}
+        ${S.me.maturity > 7 ? sel('maxRating', 'Maturity', [[0, 'All ages'], [7, 'Up to 7+'], [13, 'Up to 13+'], [16, 'Up to 16+']].filter(([x]) => x < S.me.maturity)) : ''}
+      </div></details></form>
+    <section id="res" class="stack"></section></div>`, '/search', 'Search');
+  const form = $('#sf'), input = $('#q');
+  let t, seq = 0;
+  async function run() {
+    const fd = new FormData(form); const params = new URLSearchParams([...fd].filter(([, v]) => v));
+    history.replaceState({}, '', '/search' + (params.toString() ? '?' + params : ''));
+    const mySeq = ++seq;
+    if (!params.toString()) { $('#res').innerHTML = ''; return; }
+    const r = await api('/api/search?' + params); if (mySeq !== seq) return;
+    $('#res').innerHTML = `<div class="rowhead" style="flex-wrap:wrap"><h2 style="font-size:22px">${r.items.length ? `${r.items.length} match${r.items.length > 1 ? 'es' : ''} in your library` : 'Nothing matched'}</h2>${r.understood.length ? `<span class="muted" style="font-size:13px">Looking for: ${r.understood.map(esc).join(' · ')}</span>` : ''}</div>
+      ${r.items.length ? `<div class="grid">${r.items.map((i) => i.type === 'video' ? wideCard(i) : posterCard(i)).join('')}</div>` : `<div class="empty">Try fewer words, or ask for it in New &amp; Hot › Request a title.</div>`}`;
+  }
+  input.addEventListener('input', () => { clearTimeout(t); t = setTimeout(run, 300); });
+  form.addEventListener('change', run); form.addEventListener('submit', (e) => { e.preventDefault(); run(); });
+  $$('[data-try]').forEach((b) => b.onclick = () => { input.value = b.dataset.try; run(); });
+  $('#mic')?.addEventListener('click', () => { const R = window.SpeechRecognition || window.webkitSpeechRecognition; const r = new R(); r.lang = navigator.language || 'en-US'; r.onresult = (e) => { input.value = e.results[0][0].transcript; run(); }; r.onerror = () => toast('Voice search didn’t catch that'); r.start(); toast('Listening…'); });
+  if (!matchMedia('(max-width:760px)').matches) input.focus();
+  run();
+});
+
+// ---------- My Lumenflix ----------
+on(/^\/my$/, async () => {
+  render(loading(), '/my', 'My Lumenflix');
+  const d = await api('/api/my'); const me = S.me;
+  render(`<div class="wrap">
+    <div class="row-h" style="gap:20px"><span class="avatar" style="width:72px;height:72px;border-radius:18px;font-size:30px;background:${esc(me.color)}">${esc(me.name[0])}</span>
+      <div class="stack" style="gap:4px;flex:1"><h1 style="font-size:34px">${esc(me.name)}’s Lumenflix</h1><span class="muted" style="font-size:14px">Everything you’ve saved, started and asked to be reminded about</span></div>
+      <a class="btn small" href="/downloads">${I.down(18)}Downloads</a><a class="btn small" href="/profiles">Switch profile</a><a class="btn small" href="/settings">Settings</a></div>
+    ${d.continue.length ? row({ id: 'c', title: 'Continue watching', kind: 'wide', items: d.continue }) : ''}
+    <section class="rowsec"><div class="rowhead"><h2>My List</h2></div>${d.list.length ? `<div class="scroller">${d.list.map((i) => posterCard(i)).join('')}</div>` : `<div class="empty">Add shows and movies with the <b>+ My List</b> button.</div>`}</section>
+    <div class="two">
+      <section class="panel stack"><h2 style="font-size:20px">Remind me</h2>
+        ${d.reminders.length ? d.reminders.map((r) => `<div class="lrow"><span class="grow"><b style="font-weight:500">${esc(r.title)}</b><span class="muted" style="font-size:13px">${r.status === 'arrived' ? 'Now on your server' : 'Requested ' + ago(r.at) + (r.expected ? ' · expected ' + esc(r.expected) : '')}</span></span>${r.status === 'arrived' ? `<a class="btn small primary" href="/title/${r.itemId}">Watch</a>` : ''}<button class="iconbtn" data-unremind="${r.id}" aria-label="Stop reminding me" style="color:var(--accent)">${I.bell(18)}</button></div>`).join('') : `<p class="muted" style="margin:0">Request something in <a href="/new" style="color:var(--accent)">New &amp; Hot</a> and we’ll tell you when it lands.</p>`}
+      </section>
+      <section class="panel stack"><h2 style="font-size:20px">Saved moments</h2>
+        ${d.moments.length ? `<div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(150px,1fr))">${d.moments.slice(0, 12).map((mo) => { const i = mo.item; const [bg, fg] = pal(i.showId || i.id); return `<div class="stack" style="gap:6px"><a class="thumb" href="/watch/${i.id}?t=${mo.t}" style="--c:${bg};--f:${fg};align-items:flex-end;justify-content:flex-start" aria-label="Play ${esc(i.showTitle || i.title)} from ${fmtT(mo.t)}">${imgTag(i.thumb || i.backdrop)}<span class="tag" style="position:relative">${fmtT(mo.t)}</span></a><div class="row-h" style="flex-wrap:nowrap;gap:4px"><span class="soft" style="font-size:13px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(i.type === 'episode' ? `${i.showTitle} · ${epCode(i)}` : i.title)}</span><button class="iconbtn" style="width:32px;height:32px;border:none" data-delm="${mo.mid}" aria-label="Delete moment">${I.trash(15)}</button></div></div>`; }).join('')}</div>` : `<p class="muted" style="margin:0">Press <b>Save moment</b> while watching to bookmark a scene.</p>`}
+      </section></div>
+    <section class="stack" style="gap:0"><h2 style="font-size:22px;margin-bottom:8px">Watched recently — rate to tune your picks</h2>
+      ${d.history.length ? d.history.map((i) => `<div class="lrow"><span class="grow"><a href="/title/${i.showId || i.id}" style="font-weight:500">${esc(i.type === 'episode' ? `${i.showTitle} · ${epCode(i)} · ${i.title}` : i.title)}</a><span class="muted" style="font-size:13px">Finished ${ago(i.watchedAt)}</span></span>
+        <div class="rate" role="group" aria-label="Rate">${[[-1, I.thumbDown(18), 'Not for me'], [1, I.thumbUp(18), 'I like this'], [2, I.heart(18), 'Love this']].map(([r, ic, l]) => `<button class="iconbtn" data-hrate="${r}" data-id="${i.showId || i.id}" aria-label="${l}" title="${l}">${ic}</button>`).join('')}</div></div>`).join('') : `<p class="muted">Nothing finished yet.</p>`}
+    </section></div>`, '/my', 'My Lumenflix');
+  $$('[data-unremind]').forEach((b) => b.onclick = async () => { await post('/api/remind/' + b.dataset.unremind); b.closest('.lrow').remove(); });
+  $$('[data-delm]').forEach((b) => b.onclick = async () => { await api('/api/moments/' + b.dataset.delm, { method: 'DELETE' }); b.closest('.stack').remove(); });
+  $$('[data-hrate]').forEach((b) => b.onclick = async () => { const r = await post('/api/rate/' + b.dataset.id, { r: +b.dataset.hrate }); $$(`[data-hrate][data-id="${b.dataset.id}"]`).forEach((x) => x.style.cssText = +x.dataset.hrate === r.myRating ? 'background:var(--accent);color:var(--on-accent);border-color:var(--accent)' : ''); toast(r.myRating ? 'Thanks, noted' : 'Rating removed'); });
+});
+
+// ---------- New & Hot ----------
+on(/^\/new$/, async () => {
+  render(loading(), '/new', 'New & Hot');
+  const d = await api('/api/newhot');
+  const waiting = d.requests.filter((r) => r.status !== 'arrived');
+  render(`<div class="wrap">
+    <div class="row-h"><h1 style="font-size:36px">New &amp; Hot</h1><span class="spacer"></span><button class="btn primary" id="req">Request a title</button></div>
+    ${d.live.length ? `<section class="stack"><div class="row-h"><span class="tag" style="background:var(--live);color:#fff">LIVE</span><h2 style="font-size:22px">Live TV</h2><span class="muted" style="font-size:13px">From your TV tuner</span></div>
+      <div class="livegrid">${d.live.map((c) => `<a class="livecard" href="/live/${c.i}">${c.logo ? `<img src="${esc(c.logo)}" alt="" loading="lazy" onerror="this.remove()">` : ''}<span class="stack" style="gap:2px"><b style="font-weight:500">${esc(c.name)}</b><span class="muted" style="font-size:13px">${esc(c.num ? 'Channel ' + c.num : 'Watch live')}</span></span></a>`).join('')}</div></section>` : ''}
+    ${d.top10.length ? `<section class="rowsec"><div class="rowhead"><h2>Top 10 in your house this week</h2></div><div class="scroller">${d.top10.map((i, n) => topCard(i, n + 1)).join('')}</div></section>` : ''}
+    ${d.arrived.length ? `<section class="rowsec"><div class="rowhead"><h2>Arrived this week</h2></div><div class="scroller">${d.arrived.map((i) => i.type === 'video' ? wideCard(i) : posterCard(i)).join('')}</div></section>` : ''}
+    ${d.newEpisodes.length ? row({ id: 'ne', title: 'New episodes', kind: 'wide', items: d.newEpisodes }) : ''}
+    <section class="stack" style="gap:0"><h2 style="font-size:22px;margin-bottom:8px">Coming to your server</h2>
+      ${waiting.length ? waiting.map((r) => { const dt = r.expected ? new Date(r.expected + 'T12:00') : null; return `<div class="lrow"><span class="cal">${dt ? `<span class="muted" style="font-size:13px">${dt.toLocaleString(undefined, { month: 'short' }).toUpperCase()}</span><b>${dt.getDate()}</b>` : `<span class="muted" style="font-size:13px">DATE</span><b>—</b>`}</span>
+        <span class="grow"><b style="font-family:var(--display);font-size:19px;font-weight:500">${esc(r.title)}</b><span class="muted" style="font-size:14px">${r.type === 'show' ? 'Show' : 'Movie'} · requested by ${esc(r.byName || 'someone')} ${ago(r.at)}${r.note ? ' · ' + esc(r.note) : ''}</span></span>
+        <button class="btn small ${r.remind ? 'on' : ''}" data-remind="${r.id}" aria-pressed="${r.remind}">${I.bell(18)}${r.remind ? 'Reminding you' : 'Remind me'}</button>
+        ${S.me.admin || r.by === S.me.id ? `<button class="iconbtn" data-delreq="${r.id}" aria-label="Remove request">${I.trash(18)}</button>` : ''}</div>`; }).join('') : `<div class="empty">No requests yet. Ask for a movie or show and it will appear here; when the file shows up in your library, everyone who tapped Remind me gets told.</div>`}
+    </section>
+    ${!d.arrived.length && !d.top10.length && !d.live.length ? `<p class="muted">Nothing new this week.</p>` : ''}
+  </div>`, '/new', 'New & Hot');
+  $('#req').onclick = async () => {
+    const r = await dialog(`<h2>Request a title</h2><form id="rf" class="stack"><label class="field">Title<input name="title" required maxlength="120" autofocus></label>
+      <label class="field">Type<select name="type"><option value="movie">Movie</option><option value="show">Show</option></select></label>
+      <label class="field">Expected date (optional)<input type="date" name="expected"></label>
+      <label class="field">Note (optional)<input name="note" maxlength="300" placeholder="e.g. Season 3 please"></label>
+      <div class="row-h" style="justify-content:flex-end"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Request</button></div></form>`, (box, close) => { $('#rf', box).onsubmit = (e) => { e.preventDefault(); close(Object.fromEntries(new FormData(e.target))); }; });
+    if (r) { await post('/api/requests', r); toast('Requested. We’ll remind you when it arrives.'); route(); }
+  };
+  $$('[data-remind]').forEach((b) => b.onclick = async () => { const r = await post('/api/remind/' + b.dataset.remind); b.classList.toggle('on', r.remind); b.setAttribute('aria-pressed', r.remind); b.innerHTML = I.bell(18) + (r.remind ? 'Reminding you' : 'Remind me'); });
+  $$('[data-delreq]').forEach((b) => b.onclick = async () => { await api('/api/requests/' + b.dataset.delreq, { method: 'DELETE' }); b.closest('.lrow').remove(); });
+});
+
+// ---------- Clips (vertical feed) ----------
+on(/^\/clips$/, async (m, q) => {
+  cleanup(); document.title = 'Clips · Lumenflix';
+  const scope = q.get('scope') || '';
+  const clips = (await api('/api/clips?scope=' + scope)).filter((c) => c.playback.mode === 'direct'); // only clips that cost the server nothing
+  app.innerHTML = `<div class="clips" id="feed">${clips.length ? clips.map((c, n) => { const i = c.item; const [bg, fg] = pal(i.showId || i.id); const name = i.type === 'episode' ? i.showTitle : i.title; return `<section class="clip" data-n="${n}" style="--c:${bg}">
+      <div class="cover" style="color:${fg}">${imgTag(i.thumb || i.backdrop)}<span style="font-family:var(--display);font-size:32px;font-weight:700;position:relative">${esc(name)}</span></div>
+      <video muted playsinline preload="none" crossorigin="use-credentials" aria-label="Clip from ${esc(name)}"></video><div class="shade"></div>
+      <div class="info">${i.tag ? `<span style="font-size:11px;font-weight:700;letter-spacing:1px;color:var(--accent)">${esc(i.tag.toUpperCase())}</span>` : ''}<b>${esc(name)}</b>
+        <span style="font-size:13px;opacity:.85">${esc([i.genres?.[0], i.type === 'episode' ? 'Clip from ' + epCode(i) : i.year].filter(Boolean).join(' · '))}</span>
+        <a class="btn primary small" style="align-self:flex-start;margin-top:6px" href="/watch/${i.id}?t=${c.start}">${I.play(14)}${i.type === 'episode' ? 'Watch episode' : 'Watch'}</a></div>
+      <div class="acts"><button class="act ${i.myRating === 2 ? 'on' : ''}" data-love="${i.showId || i.id}"><span>${I.heart(24)}</span>Love</button>
+        <button class="act ${i.inList ? 'on' : ''}" data-list="${i.showId || i.id}"><span>${I.plus(24)}</span>My List</button>
+        <button class="act" data-share="${i.showId || i.id}" data-name="${esc(name)}"><span>${I.share(22)}</span>Share</button>
+        <button class="act" data-sound><span>${I.mute(22)}</span>Sound</button></div>
+      <div class="clipbar"><i></i></div></section>`; }).join('') : `<section class="clip"><div class="stack" style="align-items:center;text-align:center;padding:24px"><b style="font-size:22px">No clips yet</b><span class="muted">Clips come from videos that play directly in the browser. Once your library is scanned they’ll appear here.</span><a class="btn" href="/">Back home</a></div></section>`}</div>
+    <a class="iconbtn clipsback" href="/" aria-label="Back home" style="background:rgba(0,0,0,.4);border:none">${I.back(22)}</a>
+    <nav class="clipstabs" aria-label="Clip feeds">${[['', 'For you'], ['list', 'From your list'], ['home', 'Home videos']].map(([s, t]) => `<button class="${s === scope ? 'on' : ''}" data-scope="${s}">${t}</button>`).join('')}</nav>`;
+  let muted = true, current = null;
+  const start = (sec) => {
+    const n = +sec.dataset.n; const c = clips[n]; if (!c) return;
+    const vid = $('video', sec);
+    current = sec;
+    if (S.lite) return; // in Lite mode clips only play when tapped
+    play(sec, c, vid);
+  };
+  const play = (sec, c, vid) => {
+    if (!vid.src) { vid.src = `/stream/${c.item.id}#t=${c.start}`; vid.addEventListener('loadedmetadata', () => { vid.currentTime = c.start; }, { once: true }); }
+    vid.muted = muted; vid.play().catch(() => {});
+    vid.ontimeupdate = () => { const p = (vid.currentTime - c.start) / c.len; $('.clipbar i', sec).style.width = Math.max(0, Math.min(100, p * 100)) + '%'; if (vid.currentTime > c.start + c.len) vid.currentTime = c.start; };
+    vid.onplaying = () => { $('.cover', sec).style.display = 'none'; };
+  };
+  const stop = (sec) => { const vid = $('video', sec); if (!vid?.src) return; vid.pause(); vid.removeAttribute('src'); vid.load(); $('.cover', sec).style.display = ''; };
+  const obs = new IntersectionObserver((ents) => ents.forEach((e) => { if (e.isIntersecting) start(e.target); else stop(e.target); }), { threshold: 0.6 });
+  $$('.clip[data-n]').forEach((s) => obs.observe(s));
+  cleanups.push(() => { obs.disconnect(); $$('.clip[data-n]').forEach(stop); });
+  $('#feed').addEventListener('click', async (e) => {
+    const b = e.target.closest('button'); const sec = e.target.closest('.clip'); if (!sec) return;
+    if (!b) { const vid = $('video', sec); const c = clips[+sec.dataset.n]; if (!c || e.target.closest('a')) return; if (!vid.src || vid.paused) play(sec, c, vid); else vid.pause(); return; }
+    if (b.dataset.love) { const r = await post('/api/rate/' + b.dataset.love, { r: 2 }); b.classList.toggle('on', r.myRating === 2); toast(r.myRating === 2 ? 'Loved' : 'Removed'); }
+    else if (b.dataset.list) { const r = await post('/api/list/' + b.dataset.list); b.classList.toggle('on', r.inList); toast(r.inList ? 'Added to My List' : 'Removed from My List'); }
+    else if (b.dataset.share) { const url = location.origin + '/title/' + b.dataset.share; if (navigator.share) navigator.share({ title: b.dataset.name, url }).catch(() => {}); else { navigator.clipboard?.writeText(url); toast('Link copied — it works for anyone on your home network'); } }
+    else if ('sound' in b.dataset) { muted = !muted; $$('.clip video').forEach((x) => x.muted = muted); $$('[data-sound] span').forEach((s) => s.innerHTML = muted ? I.mute(22) : I.vol(22)); }
+  });
+  $$('[data-scope]').forEach((b) => b.onclick = () => go('/clips' + (b.dataset.scope ? '?scope=' + b.dataset.scope : ''), true));
+});
+
+// ---------- Downloads (phone) ----------
+on(/^\/downloads$/, async () => {
+  render(loading(), '/my', 'Downloads');
+  const d = await api('/api/my');
+  const items = [...d.continue, ...d.list.filter((i) => i.type !== 'show')];
+  const showsInList = d.list.filter((i) => i.type === 'show');
+  render(`<div class="wrap" style="max-width:900px"><h1 style="font-size:32px">Downloads</h1>
+    <div class="panel stack"><b>Take it with you</b><p class="muted" style="margin:0;font-size:14px;line-height:1.5">Downloads save the original video file to this device, so it plays offline in your phone’s video player or Files app without using the server again. Big files are best downloaded on home Wi-Fi.</p></div>
+    <section class="stack" style="gap:0"><h2 style="font-size:20px;margin-bottom:8px">Up next for you</h2>
+      ${items.length ? items.map((i) => `<div class="lrow"><span class="grow"><b style="font-weight:500">${esc(i.type === 'episode' ? `${i.showTitle} · ${epCode(i)}` : i.title)}</b><span class="muted" style="font-size:13px">${esc(i.type === 'episode' ? i.title : [i.year, fmtRun(i.runtime)].filter(Boolean).join(' · '))}</span></span><a class="btn small" href="/stream/${i.id}?dl=1" download>${I.down(18)}Download</a></div>`).join('') : `<p class="muted">Add things to My List or start watching something, and they’ll show up here ready to download.</p>`}
+    </section>
+    ${showsInList.length ? `<section class="stack" style="gap:0"><h2 style="font-size:20px;margin-bottom:8px">Shows in My List</h2>${showsInList.map((s) => `<div class="lrow"><span class="grow"><b style="font-weight:500">${esc(s.title)}</b><span class="muted" style="font-size:13px">${s.episodeCount} episodes</span></span><a class="btn small" href="/title/${s.id}">Pick episodes</a></div>`).join('')}</section>` : ''}
+  </div>`, '/my', 'Downloads');
+});
+
+// ---------- Settings ----------
+on(/^\/settings$/, async () => {
+  render(loading(), '', 'Settings');
+  await loadState();
+  const admin = S.me.admin; const s = admin ? await api('/api/settings') : null;
+  const sw = (id, on, label, help) => `<div class="lrow" style="flex-wrap:nowrap"><span class="grow"><b style="font-weight:500">${label}</b><span class="muted" style="font-size:13px">${help}</span></span><button class="switch" role="switch" aria-checked="${!!on}" aria-label="${label}" data-sw="${id}"><i></i></button></div>`;
+  render(`<div class="wrap" style="max-width:1200px"><h1 style="font-size:36px">Settings</h1><div class="tcols" style="gap:28px"><div class="main" style="gap:28px">
+    <section class="panel stack" style="gap:0"><h2 style="font-size:22px">This device</h2>
+      ${sw('lite', S.lite, 'Lite mode', 'Plain backgrounds, no animations, no big background pictures. Best for older TVs and slow devices.')}
+      ${sw('tint', S.tint, 'Colour-matched backgrounds', 'Tints title pages to match the poster.')}
+    </section>
+    <section class="panel stack" style="gap:0"><h2 style="font-size:22px">${esc(S.me.name)}’s playback</h2>
+      ${sw('autoplayNext', S.prefs.autoplayNext !== false, 'Play next episode automatically', 'Shows a 10-second countdown first.')}
+      <div class="lrow"><label class="field grow">Subtitle size<select id="subsize" class="input"><option value="1em">Normal</option><option value="1.3em">Large</option><option value="1.6em">Extra large</option></select></label></div>
+    </section>
+    ${admin ? `<section class="panel stack" style="gap:0"><h2 style="font-size:22px">Server performance</h2><p class="muted" style="margin:4px 0 8px;font-size:14px">Lumenflix plays files exactly as they are whenever it can. These control what happens when a file won’t play directly.</p>
+      ${sw('allowRemux', s.allowRemux, 'Convert sound when needed', `Copies the picture as-is and only converts the audio (for Dolby/DTS files or other containers). Light on the NAS.${S.server.hasFfmpeg ? '' : ' Needs ffmpeg, which isn’t installed.'}`)}
+      ${sw('allowFullConvert', s.allowFullConvert, 'Convert video when needed', 'Re-encodes old formats (AVI, WMV, MPEG-2) to 720p while playing. Uses a lot of processor power, so it’s off by default.')}
+      <div class="row-h" style="padding-top:14px;border-top:1px solid var(--line)">
+        <label class="field">Videos converting at once<select id="maxConverting" class="input">${[0, 1, 2, 3, 4].map((n) => `<option value="${n}" ${+s.maxConverting === n ? 'selected' : ''}>${n === 0 ? 'None' : n}</option>`).join('')}</select></label>
+        <label class="field">Check for new files<select id="scanMinutes" class="input">${[[0, 'Only when I press Scan'], [15, 'Every 15 minutes'], [30, 'Every 30 minutes'], [60, 'Every hour'], [360, 'Every 6 hours'], [1440, 'Once a day']].map(([n, t]) => `<option value="${n}" ${+s.scanMinutes === n ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+        <button class="btn" id="scan" style="align-self:flex-end">Scan now</button></div>
+    </section>
+    <section class="panel stack"><h2 style="font-size:22px">Live TV</h2><p class="muted" style="margin:0;font-size:14px">Paste the channel list (M3U) address from your TV tuner, e.g. <code>http://192.168.1.50/lineup.m3u</code> for an HDHomeRun. Live TV needs ffmpeg and plays with converted sound.</p>
+      <div class="row-h"><input id="m3u" class="input" style="flex:1 1 320px" value="${esc(s.liveM3u)}" placeholder="http://…/lineup.m3u" aria-label="Live TV channel list address"><button class="btn" id="savem3u">Save</button></div></section>
+    <section class="panel stack" style="gap:0"><div class="row-h"><h2 style="font-size:22px">Profiles &amp; parental controls</h2><span class="spacer"></span><a class="btn small" href="/profiles?manage=1">Manage profiles</a></div>
+      ${S.profiles.map((p) => `<div class="lrow"><span class="avatar" style="background:${esc(p.color)};border-radius:12px">${esc(p.name[0])}</span><span class="grow"><b style="font-weight:500">${esc(p.name)}</b><span class="muted" style="font-size:13px">${p.kids ? 'Kids profile' : p.admin ? 'Admin' : 'Standard'}</span></span><span class="soft" style="font-size:14px">${{ 7: 'Up to 7+', 13: 'Up to 13+', 16: 'Up to 16+', 18: 'All ratings' }[p.maturity]}</span><span class="soft" style="font-size:14px;min-width:90px">${p.hasPin ? 'PIN lock on' : 'No PIN'}</span></div>`).join('')}
+    </section>
+    <section class="panel stack" style="gap:0"><h2 style="font-size:22px">Libraries</h2>${S.server.libraries.map((l) => `<div class="lrow"><span class="grow"><b style="font-weight:500">${esc(l.name)}</b><code class="muted" style="font-size:13px">${esc(l.path)}</code></span><span style="color:${l.ok ? 'var(--ok)' : 'var(--live)'};font-size:14px">${l.ok ? l.count + ' titles' : 'Folder not found'}</span></div>`).join('')}
+      <p class="muted" style="font-size:13px;margin:12px 0 0">Change folders in your Docker setup (see README).</p></section>` : `<p class="muted">Server settings can only be changed from an admin profile.</p>`}
+    </div>
+    <aside class="panel stack" id="srv"><h2 style="font-size:18px">Server right now</h2><p class="muted">Loading…</p></aside></div></div>`, '', 'Settings');
+  const subsize = store.get('subsize', '1em'); $('#subsize').value = subsize;
+  $('#subsize').onchange = (e) => { store.set('subsize', e.target.value); document.documentElement.style.setProperty('--subsize', e.target.value); };
+  $$('[data-sw]').forEach((b) => b.onclick = async () => {
+    const k = b.dataset.sw; const val = b.getAttribute('aria-checked') !== 'true';
+    if (k === 'lite') { S.lite = val; store.set('lite', val); document.documentElement.classList.toggle('lite', val); }
+    else if (k === 'tint') { S.tint = val; store.set('tint', val); }
+    else if (k === 'autoplayNext') { S.prefs = await api('/api/prefs', { method: 'PUT', body: { autoplayNext: val } }); }
+    else await api('/api/settings', { method: 'PUT', body: { [k]: val } });
+    b.setAttribute('aria-checked', val);
+  });
+  for (const id of ['maxConverting', 'scanMinutes']) $('#' + id)?.addEventListener('change', async (e) => { await api('/api/settings', { method: 'PUT', body: { [id]: +e.target.value } }); toast('Saved'); });
+  $('#scan')?.addEventListener('click', async () => { await post('/api/scan'); toast('Scanning your folders…'); setTimeout(loadState, 3000); });
+  $('#savem3u')?.addEventListener('click', async () => { await api('/api/settings', { method: 'PUT', body: { liveM3u: $('#m3u').value } }); toast('Saved. Channels appear in New & Hot.'); });
+  const meters = async () => {
+    const r = await api('/api/server').catch(() => null); const el = $('#srv'); if (!r || !el) return;
+    const gb = (b) => (b / 1073741824).toFixed(1);
+    const m = (name, val, pct) => `<div class="stack" style="gap:6px"><div class="row-h" style="justify-content:space-between;font-size:14px"><span>${name}</span><span class="muted">${val}</span></div><div class="meter"><i style="width:${Math.min(100, pct)}%"></i></div></div>`;
+    el.innerHTML = `<h2 style="font-size:18px">Server right now</h2>${m('Processor', r.cpu + '%', r.cpu)}${m('Memory', `${gb(r.memUsed)} of ${gb(r.memTotal)} GB`, 100 * r.memUsed / r.memTotal)}
+      <p class="muted" style="margin:0;font-size:13px;line-height:1.5">Lumenflix itself is using ${Math.round(r.appMem / 1048576)} MB.<br>${r.streams} direct stream${r.streams === 1 ? '' : 's'} · ${r.converting.length ? r.converting.length + ' converting' : 'nothing being converted'}${r.queue.probe || r.queue.thumbs ? `<br>Reading new files: ${r.queue.probe + r.queue.thumbs} left` : ''}<br>${r.scanning ? 'Scanning now…' : 'Last scan ' + (r.lastScan ? new Date(r.lastScan).toLocaleTimeString() : '—')}</p>`;
+  };
+  meters(); const t = setInterval(meters, 5000); cleanups.push(() => clearInterval(t));
+});
+
+// ---------- TV remote: arrow keys move focus between things on screen ----------
+document.addEventListener('keydown', (e) => {
+  const dir = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] }[e.key];
+  if (!dir || $('#pl') || $('.dialog') || $('#feed')) return;
+  const a = document.activeElement;
+  if (a && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) return;
+  const from = a && a !== document.body ? a.getBoundingClientRect() : { left: innerWidth / 2, top: 0, width: 0, height: 0 };
+  const cx = from.left + from.width / 2, cy = from.top + from.height / 2;
+  let best = null, bestScore = Infinity;
+  for (const el of $$('a[href],button:not([disabled]),select,input,[tabindex="0"]')) {
+    if (el === a || el.closest('[hidden]')) continue;
+    const r = el.getBoundingClientRect(); if (!r.width || !r.height) continue;
+    const x = r.left + r.width / 2, y = r.top + r.height / 2, dx = x - cx, dy = y - cy;
+    const along = dx * dir[0] + dy * dir[1]; if (along <= 4) continue;
+    const across = Math.abs(dx * dir[1] + dy * dir[0]);
+    const score = along + across * 2.5;
+    if (score < bestScore) { bestScore = score; best = el; }
+  }
+  if (best) { e.preventDefault(); best.focus({ preventScroll: true }); best.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: S.lite ? 'auto' : 'smooth' }); }
+});
+
+// ---------- start ----------
+document.documentElement.style.setProperty('--subsize', store.get('subsize', '1em'));
+(async () => { try { await loadState(); } catch {} route(); })();
+})();

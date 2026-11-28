@@ -1,0 +1,14 @@
+{
+  "name": "lumenflix",
+  "version": "1.0.0",
+  "description": "A light, self-hosted streaming app for your home NAS",
+  "private": true,
+  "license": "MIT",
+  "main": "server/server.js",
+  "scripts": {
+    "start": "node server/server.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

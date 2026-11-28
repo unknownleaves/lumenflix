@@ -1,0 +1,270 @@
+'use strict';
+// Library scanner: walks media folders, parses names + .nfo files, finds artwork and subtitles.
+// Only stat()s files on rescans; ffprobe runs once per new file, one at a time, at low priority.
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { spawn } = require('child_process');
+
+const VIDEO = new Set(['.mp4', '.m4v', '.mkv', '.webm', '.mov', '.avi', '.ts', '.m2ts', '.wmv', '.mpg', '.mpeg', '.flv']);
+const IMAGE = ['.jpg', '.jpeg', '.png', '.webp'];
+const SUBS = new Set(['.srt', '.vtt']);
+const JUNK = /(^|[ ._\-\[(])(2160p|1080p|720p|480p|4k|uhd|hdr10?|dv|bluray|blu-ray|brrip|bdrip|web-?dl|webrip|web|hdtv|dvdrip|x264|x265|h\.?264|h\.?265|hevc|aac|ac3|dts|ddp?5\.1|atmos|remux|proper|repack|extended|unrated|imax)([ ._\-\])]|$).*/i;
+
+const id = (s) => crypto.createHash('sha1').update(s).digest('hex').slice(0, 12);
+
+function cleanName(s) {
+  let t = s.replace(/[._]+/g, ' ').replace(JUNK, '').replace(/\[[^\]]*\]/g, '').trim();
+  return t.replace(/\s+/g, ' ').replace(/[\s\-]+$/, '').trim();
+}
+function titleYear(raw) {
+  const s = raw.replace(/[._]+/g, ' ');
+  const m = s.match(/^(.*?)[\s(\[]*((?:19|20)\d{2})[)\]]?(?:\s|$)/);
+  if (m && m[1].trim()) return { title: cleanName(m[1]), year: +m[2] };
+  return { title: cleanName(s), year: null };
+}
+
+// --- minimal NFO (Kodi XML) reader ---
+function decode(s) { return s.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;|&#39;/g, "'").trim(); }
+function tag(xml, t) { const m = xml.match(new RegExp(`<${t}[^>]*>([\\s\\S]*?)</${t}>`, 'i')); return m ? decode(m[1]) : null; }
+function tags(xml, t) { return [...xml.matchAll(new RegExp(`<${t}[^>]*>([\\s\\S]*?)</${t}>`, 'gi'))].map((m) => decode(m[1])); }
+function readNfo(file) {
+  let xml; try { xml = fs.readFileSync(file, 'utf8'); } catch { return null; }
+  if (!xml.includes('<')) return null;
+  const actors = [...xml.matchAll(/<actor>([\s\S]*?)<\/actor>/gi)].slice(0, 12).map((m) => ({ name: tag(m[1], 'name'), role: tag(m[1], 'role') })).filter((a) => a.name);
+  const out = {
+    title: tag(xml, 'title'), year: +(tag(xml, 'year') || tag(xml, 'premiered')?.slice(0, 4)) || null,
+    plot: tag(xml, 'plot') || tag(xml, 'outline'), tagline: tag(xml, 'tagline'),
+    genres: tags(xml, 'genre').flatMap((g) => g.split(/\s*[\/,]\s*/)).filter(Boolean),
+    rating: tag(xml, 'mpaa') || tag(xml, 'certification'), runtime: +tag(xml, 'runtime') || null,
+    tags: tags(xml, 'tag'), cast: actors, studio: tag(xml, 'studio'),
+    season: +tag(xml, 'season') || null, episode: +tag(xml, 'episode') || null
+  };
+  for (const k of Object.keys(out)) if (out[k] == null || (Array.isArray(out[k]) && !out[k].length)) delete out[k];
+  return out;
+}
+
+function findImage(dir, bases) {
+  for (const b of bases) for (const e of IMAGE) { const p = path.join(dir, b + e); if (fs.existsSync(p)) return p; }
+  return null;
+}
+function subsFor(dir, base, files) {
+  // name.srt, name.en.srt, name.en.sdh.srt, name.English.forced.vtt
+  const out = [];
+  for (const f of files) {
+    const ext = path.extname(f).toLowerCase();
+    if (!SUBS.has(ext)) continue;
+    const stem = f.slice(0, -ext.length);
+    if (stem !== base && !stem.startsWith(base + '.')) continue;
+    const parts = stem.slice(base.length).split('.').filter(Boolean).map((x) => x.toLowerCase());
+    const lang = parts.find((x) => !['sdh', 'cc', 'hi', 'forced', 'default'].includes(x)) || 'und';
+    out.push({ file: path.join(dir, f), lang, sdh: parts.some((x) => ['sdh', 'cc', 'hi'].includes(x)), forced: parts.includes('forced') });
+  }
+  return out;
+}
+
+function walk(dir, depth = 0, out = []) {
+  if (depth > 6) return out;
+  let ents; try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return out; }
+  for (const e of ents) {
+    if (e.name.startsWith('.') || e.name.startsWith('@') || e.name === '#recycle') continue; // skip NAS system folders
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) walk(p, depth + 1, out);
+    else if (VIDEO.has(path.extname(e.name).toLowerCase())) out.push(p);
+  }
+  return out;
+}
+const isExtra = (p) => /(^|[\/\\])(trailers?|extras|featurettes|behind the scenes|samples?)([\/\\])/i.test(p) || /[-._ ](trailer|sample)$/i.test(path.parse(p).name);
+
+class Library {
+  constructor(store, libs, log) {
+    this.store = store; this.libs = libs; this.log = log;
+    this.items = new Map();   // id -> item (movie, show, episode, video)
+    this.scanning = false; this.lastScan = 0;
+    this.probeQ = []; this.thumbQ = []; this.busy = { probe: false, thumb: false };
+    this.hasFfmpeg = false;
+  }
+  async init() {
+    this.hasFfmpeg = await new Promise((r) => { const p = spawn('ffprobe', ['-version']); p.on('error', () => r(false)); p.on('close', (c) => r(c === 0)); });
+    this.log(this.hasFfmpeg ? 'ffmpeg found: probing, thumbnails and audio conversion enabled' : 'ffmpeg not found: direct play only');
+  }
+  get(id) { return this.items.get(id); }
+  all(type) { return [...this.items.values()].filter((i) => !type || i.type === type); }
+
+  scan() {
+    if (this.scanning) return;
+    this.scanning = true;
+    const t0 = Date.now();
+    const items = new Map();
+    const seen = this.store.get('firstSeen');
+    const now = Date.now();
+    for (const lib of this.libs) {
+      if (!fs.existsSync(lib.path)) { this.log(`library folder missing: ${lib.path}`); continue; }
+      const files = walk(lib.path);
+      const dirCache = new Map();
+      const ls = (d) => { if (!dirCache.has(d)) { try { dirCache.set(d, fs.readdirSync(d)); } catch { dirCache.set(d, []); } } return dirCache.get(d); };
+      for (const file of files) {
+        const rel = path.relative(lib.path, file);
+        let st; try { st = fs.statSync(file); } catch { continue; }
+        if (st.size < 1024 * 1024 && !/\.(webm|mp4)$/i.test(file)) continue;
+        const key = lib.name + ':' + rel;
+        seen[key] ??= now;
+        const dir = path.dirname(file), base = path.parse(file).name;
+        const fileInfo = { path: file, size: st.size, mtime: st.mtimeMs, ext: path.extname(file).slice(1).toLowerCase(), key };
+        if (isExtra(rel)) {
+          // attach trailers to their movie later
+          if (/trailer/i.test(rel)) (this._trailers ??= []).push({ dir: /trailers?$/i.test(dir) ? path.dirname(dir) : dir, file });
+          continue;
+        }
+        const subs = subsFor(dir, base, ls(dir));
+        const added = seen[key];
+        if (lib.type === 'tv') this.addEpisode(items, lib, rel, file, base, dir, fileInfo, subs, added, ls);
+        else if (lib.type === 'home') this.addHome(items, lib, rel, file, base, dir, fileInfo, subs, added);
+        else this.addMovie(items, lib, rel, file, base, dir, fileInfo, subs, added, ls);
+      }
+    }
+    for (const t of this._trailers || []) for (const it of items.values()) if (it.type === 'movie' && path.dirname(it.file.path) === t.dir) it.trailer = id('trailer:' + t.file) , it._trailerPath = t.file;
+    this._trailers = [];
+    // finalize shows
+    for (const it of items.values()) {
+      if (it.type !== 'show') continue;
+      const eps = it.episodeIds.map((e) => items.get(e)).sort((a, b) => a.season - b.season || a.episode - b.episode);
+      it.episodeIds = eps.map((e) => e.id);
+      it.added = Math.max(...eps.map((e) => e.added));
+      it.firstAdded = Math.min(...eps.map((e) => e.added));
+      it.seasons = [...new Set(eps.map((e) => e.season))];
+      it.year ??= eps.map((e) => e.year).find(Boolean) || null;
+    }
+    this.items = items;
+    this.store.save('firstSeen');
+    this.scanning = false; this.lastScan = Date.now();
+    this.log(`scan done: ${this.all('movie').length} movies, ${this.all('show').length} shows, ${this.all('episode').length} episodes, ${this.all('video').length} home videos in ${Date.now() - t0}ms`);
+    this.applyProbes();
+    this.queueWork();
+    this.onScan?.();
+  }
+
+  addMovie(items, lib, rel, file, base, dir, fileInfo, subs, added, ls) {
+    const parent = path.basename(dir);
+    const inFolder = dir !== lib.path && /(19|20)\d{2}/.test(parent);
+    const ty = titleYear(inFolder ? parent : base);
+    const nfo = readNfo(path.join(dir, base + '.nfo')) || (inFolder ? readNfo(path.join(dir, 'movie.nfo')) : null) || {};
+    const poster = findImage(dir, [base + '-poster', base, ...(inFolder ? ['poster', 'folder', 'cover'] : [])]);
+    const backdrop = findImage(dir, [base + '-fanart', base + '-backdrop', ...(inFolder ? ['fanart', 'backdrop', 'background'] : [])]);
+    const it = {
+      id: id(fileInfo.key), type: 'movie', lib: lib.name, title: nfo.title || ty.title, year: nfo.year || ty.year,
+      plot: nfo.plot || '', genres: nfo.genres || [], rating: nfo.rating || '', runtime: nfo.runtime || null,
+      cast: nfo.cast || [], tags: nfo.tags || [], tagline: nfo.tagline || '', poster, backdrop, file: fileInfo, subs, added
+    };
+    items.set(it.id, it);
+  }
+
+  addEpisode(items, lib, rel, file, base, dir, fileInfo, subs, added, ls) {
+    const parts = rel.split(path.sep);
+    const showDirName = parts.length > 1 ? parts[0] : base.replace(/[ ._-]*S\d+E\d+.*/i, '');
+    const showDir = parts.length > 1 ? path.join(lib.path, parts[0]) : lib.path;
+    const showId = id(lib.name + ':show:' + showDirName);
+    let show = items.get(showId);
+    if (!show) {
+      const ty = titleYear(showDirName);
+      const nfo = readNfo(path.join(showDir, 'tvshow.nfo')) || {};
+      show = {
+        id: showId, type: 'show', lib: lib.name, title: nfo.title || ty.title, year: nfo.year || ty.year,
+        plot: nfo.plot || '', genres: nfo.genres || [], rating: nfo.rating || '', cast: nfo.cast || [], tags: nfo.tags || [],
+        poster: findImage(showDir, ['poster', 'folder', 'cover']), backdrop: findImage(showDir, ['fanart', 'backdrop', 'background']),
+        dir: showDir, episodeIds: []
+      };
+      items.set(showId, show);
+    }
+    let m = base.match(/S(\d{1,2})[ ._-]?E(\d{1,3})(?:[-E]+\d{1,3})?/i) || base.match(/(\d{1,2})x(\d{2,3})/);
+    let season = m ? +m[1] : null, episode = m ? +m[2] : null;
+    if (season == null) { const sm = path.basename(dir).match(/season\s*(\d+)/i); season = sm ? +sm[1] : (/specials?/i.test(dir) ? 0 : 1); }
+    if (episode == null) { const em = base.match(/(?:ep?|episode)[ ._-]?(\d{1,3})/i) || base.match(/(?:^|\D)(\d{1,3})(?:\D|$)/); episode = em ? +em[1] : 1; }
+    const nfo = readNfo(path.join(dir, base + '.nfo')) || {};
+    let epTitle = m ? cleanName(base.slice(base.indexOf(m[0]) + m[0].length).replace(/^[\s._-]+/, '')) : '';
+    if (!epTitle || epTitle.toLowerCase() === show.title.toLowerCase()) epTitle = '';
+    const ep = {
+      id: id(fileInfo.key), type: 'episode', lib: lib.name, showId, season: nfo.season ?? season, episode: nfo.episode ?? episode,
+      title: nfo.title || epTitle || `Episode ${episode}`, plot: nfo.plot || '', runtime: nfo.runtime || null,
+      thumb: findImage(dir, [base + '-thumb', base]), file: fileInfo, subs, added, year: nfo.year || null
+    };
+    items.set(ep.id, ep);
+    show.episodeIds.push(ep.id);
+  }
+
+  addHome(items, lib, rel, file, base, dir, fileInfo, subs, added) {
+    const album = dir === lib.path ? 'Videos' : path.basename(dir);
+    const yr = (rel.match(/(19|20)\d{2}/) || [])[0];
+    const it = {
+      id: id(fileInfo.key), type: 'video', lib: lib.name, album, title: cleanName(base) || base,
+      year: yr ? +yr : new Date(fileInfo.mtime).getFullYear(), plot: '', genres: ['Home video'], rating: 'ALL',
+      thumb: findImage(dir, [base]), file: fileInfo, subs, added, cast: [], tags: []
+    };
+    items.set(it.id, it);
+  }
+
+  // --- ffprobe + thumbnails (background, one at a time, low priority) ---
+  applyProbes() {
+    const probes = this.store.get('probes');
+    for (const it of this.items.values()) {
+      if (!it.file) continue;
+      const p = probes[it.file.key];
+      if (p && p.mtime === it.file.mtime) { it.probe = p; if (!it.runtime && p.dur) it.runtime = Math.round(p.dur / 60); }
+    }
+  }
+  queueWork() {
+    if (!this.hasFfmpeg) return;
+    const probes = this.store.get('probes');
+    for (const it of this.items.values()) {
+      if (!it.file) continue;
+      const p = probes[it.file.key];
+      if (!p || p.mtime !== it.file.mtime) this.probeQ.push(it.id);
+      if ((it.type === 'episode' || it.type === 'video' || (it.type === 'movie' && !it.poster && !it.backdrop)) && !it.thumb && !fs.existsSync(this.thumbPath(it))) this.thumbQ.push(it.id);
+    }
+    this.pump();
+  }
+  thumbPath(it) { return path.join(this.store.dir, 'cache', 'thumbs', id(it.file.key + it.file.mtime) + '.jpg'); }
+  run(cmd, args, timeoutMs = 60000) {
+    return new Promise((resolve) => {
+      const p = spawn('nice', ['-n', '19', cmd, ...args], { stdio: ['ignore', 'pipe', 'ignore'] });
+      let out = ''; p.stdout.on('data', (d) => (out += d));
+      const t = setTimeout(() => p.kill('SIGKILL'), timeoutMs);
+      p.on('error', () => { clearTimeout(t); resolve(null); });
+      p.on('close', (code) => { clearTimeout(t); resolve(code === 0 ? out : null); });
+    });
+  }
+  async pump() {
+    if (!this.busy.probe && this.probeQ.length) {
+      this.busy.probe = true;
+      while (this.probeQ.length) {
+        const it = this.items.get(this.probeQ.shift()); if (!it) continue;
+        const out = await this.run('ffprobe', ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', it.file.path]);
+        const p = { mtime: it.file.mtime, dur: 0, v: null, a: [], s: [] };
+        try {
+          const j = JSON.parse(out);
+          p.dur = +j.format.duration || 0;
+          for (const s of j.streams) {
+            const tg = s.tags || {};
+            if (s.codec_type === 'video' && !p.v && s.disposition?.attached_pic !== 1) p.v = { codec: s.codec_name, w: s.width, h: s.height, hdr: /smpte2084|arib-std-b67/.test(s.color_transfer || '') };
+            if (s.codec_type === 'audio') p.a.push({ codec: s.codec_name, ch: s.channels, lang: tg.language || 'und', title: tg.title || '', ad: /descri/i.test(tg.title || '') || s.disposition?.visual_impaired === 1 });
+            if (s.codec_type === 'subtitle') p.s.push({ codec: s.codec_name, lang: tg.language || 'und', title: tg.title || '', text: ['subrip', 'ass', 'ssa', 'mov_text', 'webvtt', 'text'].includes(s.codec_name), sdh: /sdh|hearing/i.test(tg.title || '') || s.disposition?.hearing_impaired === 1, forced: s.disposition?.forced === 1 });
+          }
+        } catch { /* unreadable file: keep empty probe so we do not retry endlessly */ }
+        this.store.get('probes')[it.file.key] = p; this.store.save('probes');
+        it.probe = p; if (!it.runtime && p.dur) it.runtime = Math.round(p.dur / 60);
+      }
+      this.busy.probe = false;
+    }
+    if (!this.busy.thumb && this.thumbQ.length) {
+      this.busy.thumb = true;
+      while (this.thumbQ.length) {
+        const it = this.items.get(this.thumbQ.shift()); if (!it) continue;
+        const dur = it.probe?.dur || 600;
+        await this.run('ffmpeg', ['-v', 'quiet', '-y', '-ss', String(Math.floor(dur * 0.15)), '-i', it.file.path, '-frames:v', '1', '-vf', 'scale=480:-2', '-q:v', '5', this.thumbPath(it)], 30000);
+      }
+      this.busy.thumb = false;
+    }
+  }
+}
+
+module.exports = { Library, id };

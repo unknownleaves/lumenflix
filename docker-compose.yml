@@ -1,0 +1,28 @@
+# Lumenflix on a UGREEN NAS (UGOS Pro › Docker › Project › Create)
+# 1. Change the three paths on the left of the media lines to your own shared folders.
+# 2. Change the data path to a folder where Lumenflix can save profiles and settings.
+services:
+  lumenflix:
+    build: .
+    image: lumenflix:latest
+    container_name: lumenflix
+    restart: unless-stopped
+    init: true
+    ports:
+      - "8787:8787"            # open http://<your-nas-ip>:8787
+    environment:
+      - TZ=Atlantic/Bermuda
+      # Optional: ask for a password before anything loads (useful if you open it to the internet)
+      # - LUMENFLIX_PASSWORD=change-me
+      # Optional: name your own libraries instead of the three folders below.
+      # Format: Name=type:/path;Name=type:/path   (type is movies, tv or home)
+      # - LIBRARIES=Movies=movies:/media/movies;TV Shows=tv:/media/tv;Kids Movies=movies:/media/kids;Home Videos=home:/media/home
+    volumes:
+      - /volume1/docker/lumenflix:/data                  # profiles, settings, thumbnails
+      - /volume1/Media/Movies:/media/movies:ro           # read-only: Lumenflix never changes your files
+      - /volume1/Media/TV:/media/tv:ro
+      - /volume1/Family/Videos:/media/home:ro
+    # Keep it from ever hogging the NAS:
+    mem_limit: 768m
+    cpus: 2.0
+    # Intel NAS with Quick Sync: not needed, Lumenflix avoids video conversion by default.

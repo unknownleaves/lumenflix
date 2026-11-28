@@ -1,0 +1,415 @@
+'use strict';
+// Lumenflix — a light, self-hosted streaming app. Node.js standard library only.
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const crypto = require('crypto');
+const { spawn } = require('child_process');
+const { Store } = require('./store');
+const { Library, id: hid } = require('./library');
+const { Catalog, maturity } = require('./catalog');
+
+const PORT = +process.env.PORT || 8787;
+const DATA = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
+const PUBLIC = path.join(__dirname, '..', 'public');
+const PASSWORD = process.env.LUMENFLIX_PASSWORD || '';
+const log = (...a) => console.log(new Date().toISOString().slice(0, 19), ...a);
+
+// LIBRARIES="Movies=movies:/media/movies;TV Shows=tv:/media/tv;Home Videos=home:/media/home"
+function parseLibs() {
+  const env = process.env.LIBRARIES;
+  if (env) return env.split(';').filter(Boolean).map((s) => { const [name, rest] = s.split('='); const i = rest.indexOf(':'); return { name: name.trim(), type: rest.slice(0, i).trim(), path: rest.slice(i + 1).trim() }; });
+  const base = process.env.MEDIA_DIR || '/media';
+  return [['Movies', 'movies', 'movies'], ['TV Shows', 'tv', 'tv'], ['Home Videos', 'home', 'home']].map(([name, type, d]) => ({ name, type, path: path.join(base, d) }));
+}
+
+const store = new Store(DATA);
+const lib = new Library(store, parseLibs(), log);
+const cat = new Catalog(lib, store);
+const active = { direct: new Set(), convert: new Map() };
+
+// ---------------- helpers ----------------
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.webm': 'video/webm', '.mkv': 'video/x-matroska', '.mov': 'video/quicktime', '.avi': 'video/x-msvideo', '.ts': 'video/mp2t', '.vtt': 'text/vtt; charset=utf-8' };
+function send(res, code, body, type = 'application/json; charset=utf-8', extra = {}) {
+  const data = typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body);
+  res.writeHead(code, { 'Content-Type': type, 'Content-Length': Buffer.byteLength(data), 'X-Content-Type-Options': 'nosniff', ...extra });
+  res.end(data);
+}
+const json = (res, obj, code = 200) => send(res, code, obj);
+const fail = (res, code, msg) => json(res, { error: msg }, code);
+function body(req) {
+  return new Promise((resolve) => {
+    let b = ''; req.on('data', (d) => { b += d; if (b.length > 1e6) req.destroy(); });
+    req.on('end', () => { try { resolve(b ? JSON.parse(b) : {}); } catch { resolve({}); } });
+  });
+}
+function cookies(req) { return Object.fromEntries((req.headers.cookie || '').split(';').map((c) => c.trim().split('=').map(decodeURIComponent)).filter((p) => p[0])); }
+const secret = () => store.get('settings').secret;
+const sign = (v) => v + '.' + crypto.createHmac('sha256', secret()).update(v).digest('hex').slice(0, 24);
+function unsign(s) { if (!s) return null; const i = s.lastIndexOf('.'); const v = s.slice(0, i); return sign(v) === s ? v : null; }
+const hashPin = (pin) => crypto.createHash('sha256').update(secret() + ':' + pin).digest('hex');
+function currentProfile(req) {
+  const pid = unsign(cookies(req).lf_profile);
+  return store.get('profiles').find((p) => p.id === pid) || null;
+}
+const pubProfile = (p) => ({ id: p.id, name: p.name, color: p.color, hasPin: !!p.pin, maturity: p.maturity, kids: !!p.kids, admin: !!p.admin });
+const isAdmin = (p) => !!p?.admin;
+
+function serveFile(req, res, file, type, opts = {}) {
+  let st; try { st = fs.statSync(file); } catch { return fail(res, 404, 'Not found'); }
+  const headers = { 'Content-Type': type || MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', 'Accept-Ranges': 'bytes', 'Last-Modified': st.mtime.toUTCString(), ...(opts.headers || {}) };
+  if (opts.cache) headers['Cache-Control'] = opts.cache;
+  const etag = `"${st.size.toString(36)}-${Math.floor(st.mtimeMs).toString(36)}"`; headers.ETag = etag;
+  if (req.headers['if-none-match'] === etag && !req.headers.range) { res.writeHead(304, headers); return res.end(); }
+  const range = req.headers.range && req.headers.range.match(/bytes=(\d*)-(\d*)/);
+  let start = 0, end = st.size - 1, code = 200;
+  if (range) {
+    start = range[1] ? +range[1] : st.size - +range[2]; end = range[1] && range[2] ? Math.min(+range[2], st.size - 1) : st.size - 1;
+    if (start > end || start >= st.size) { res.writeHead(416, { 'Content-Range': `bytes */${st.size}` }); return res.end(); }
+    code = 206; headers['Content-Range'] = `bytes ${start}-${end}/${st.size}`;
+  }
+  headers['Content-Length'] = end - start + 1;
+  res.writeHead(code, headers);
+  if (req.method === 'HEAD') return res.end();
+  const s = fs.createReadStream(file, { start, end, highWaterMark: 256 * 1024 });
+  if (opts.track) { const k = {}; active.direct.add(k); const done = () => active.direct.delete(k); s.on('close', done); res.on('close', done); }
+  s.pipe(res); res.on('close', () => s.destroy());
+}
+
+function srtToVtt(s) {
+  return 'WEBVTT\n\n' + s.replace(/^\uFEFF/, '').replace(/\r/g, '').replace(/(\d\d:\d\d:\d\d),(\d\d\d)/g, '$1.$2').replace(/^\d+\n(?=\d\d:\d\d)/gm, '');
+}
+
+// ffmpeg conversion, streamed as fragmented MP4. 'remux' copies the picture (cheap), 'full' re-encodes (expensive).
+function convert(req, res, input, { t = 0, audio = 0, full = false, live = false, profile }) {
+  const s = store.get('settings');
+  if (!lib.hasFfmpeg) return fail(res, 501, 'ffmpeg is not installed on the server');
+  if (full && !s.allowFullConvert) return fail(res, 403, 'Full conversion is turned off in Settings');
+  if (!full && !s.allowRemux) return fail(res, 403, 'Audio conversion is turned off in Settings');
+  // One conversion per profile: a new seek replaces the old one.
+  for (const [k, v] of active.convert) if (v.profile === profile?.id) { v.proc.kill('SIGKILL'); active.convert.delete(k); }
+  if (active.convert.size >= Math.max(0, +s.maxConverting)) return fail(res, 429, `The server is already converting ${active.convert.size} video(s). Try again shortly, or raise the limit in Settings.`);
+  const args = ['-hide_banner', '-loglevel', 'error'];
+  if (t > 0) args.push('-ss', String(t));
+  args.push('-i', input, '-map', '0:v:0', '-map', `0:a:${audio}?`, '-sn', '-dn');
+  if (full) args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-vf', "scale='min(1280,iw)':-2", '-pix_fmt', 'yuv420p');
+  else args.push('-c:v', 'copy');
+  args.push('-c:a', 'aac', '-ac', '2', '-b:a', '160k', '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', 'pipe:1');
+  const proc = spawn('nice', ['-n', full ? '10' : '5', 'ffmpeg', ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const key = {}; active.convert.set(key, { proc, profile: profile?.id, full, live });
+  let err = ''; proc.stderr.on('data', (d) => { if (err.length < 2000) err += d; });
+  res.writeHead(200, { 'Content-Type': 'video/mp4', 'Cache-Control': 'no-store' });
+  proc.stdout.pipe(res);
+  const stop = () => { proc.kill('SIGKILL'); active.convert.delete(key); };
+  res.on('close', stop);
+  proc.on('close', (c) => { active.convert.delete(key); if (c && err) log('ffmpeg:', err.trim().split('\n').pop()); res.end(); });
+  proc.on('error', stop);
+}
+
+// ---------------- live TV (M3U playlist, e.g. from an HDHomeRun tuner) ----------------
+let liveCache = { at: 0, url: '', channels: [] };
+async function liveChannels() {
+  const url = store.get('settings').liveM3u;
+  if (!url) return [];
+  if (liveCache.url === url && Date.now() - liveCache.at < 10 * 60000) return liveCache.channels;
+  try {
+    const text = /^https?:/i.test(url) ? await (await fetch(url, { signal: AbortSignal.timeout(8000) })).text() : fs.readFileSync(url, 'utf8');
+    const ch = []; let cur = null;
+    for (const line of text.split(/\r?\n/)) {
+      if (line.startsWith('#EXTINF')) { const name = line.split(',').slice(1).join(',').trim(); const num = (line.match(/tvg-chno="([^"]+)"/) || line.match(/channel-number="([^"]+)"/) || [])[1]; const logo = (line.match(/tvg-logo="([^"]+)"/) || [])[1]; cur = { name, num: num || '', logo: logo || '' }; }
+      else if (line && !line.startsWith('#') && cur) { cur.url = line.trim(); ch.push(cur); cur = null; }
+    }
+    liveCache = { at: Date.now(), url, channels: ch };
+  } catch (e) { log('live playlist failed:', e.message); liveCache = { at: Date.now(), url, channels: [] }; }
+  return liveCache.channels;
+}
+
+// ---------------- requests fulfilled by new files ----------------
+const norm = (s) => String(s || '').toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]+/g, ' ').replace(/\b(the|a|an)\b/g, '').trim();
+lib.onScan = () => {
+  const reqs = store.get('requests'); let changed = false;
+  for (const r of reqs) {
+    if (r.status === 'arrived') continue;
+    const n = norm(r.title);
+    const hit = cat.titles({ maturity: 18 }).find((t) => norm(t.title) === n || (n.length > 4 && norm(t.title).includes(n)));
+    if (hit) { r.status = 'arrived'; r.itemId = hit.id; r.arrivedAt = Date.now(); changed = true; log(`request arrived: ${r.title}`); }
+  }
+  if (changed) store.save('requests');
+};
+
+// ---------------- routes ----------------
+const routes = [];
+const route = (method, pattern, fn, opt = {}) => routes.push({ method, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), fn, opt });
+
+route('GET', '/api/state', (req, res, { profile }) => json(res, {
+  serverName: store.get('settings').serverName, profiles: store.get('profiles').map(pubProfile), profile: profile ? pubProfile(profile) : null,
+  prefs: profile ? store.user(profile.id).prefs : null, hasFfmpeg: lib.hasFfmpeg, scanning: lib.scanning, lastScan: lib.lastScan,
+  libraries: lib.libs.map((l) => ({ name: l.name, type: l.type, path: l.path, ok: fs.existsSync(l.path), count: lib.all().filter((i) => i.lib === l.name && i.type !== 'episode').length })),
+  live: !!store.get('settings').liveM3u
+}), { open: true });
+
+route('POST', '/api/profiles', async (req, res, { profile }) => {
+  const profiles = store.get('profiles'); const b = await body(req);
+  if (profiles.length && !isAdmin(profile)) return fail(res, 403, 'Only a grown-up profile with admin rights can add profiles');
+  if (!b.name?.trim()) return fail(res, 400, 'Name is required');
+  const p = { id: crypto.randomBytes(6).toString('hex'), name: b.name.trim().slice(0, 30), color: /^#[0-9a-f]{6}$/i.test(b.color) ? b.color : '#3B6E8F', maturity: [7, 13, 16, 18].includes(+b.maturity) ? +b.maturity : 18, kids: !!b.kids, admin: profiles.length === 0 || (!!b.admin && !b.kids), pin: b.pin ? hashPin(String(b.pin)) : null };
+  if (p.kids) p.maturity = Math.min(p.maturity, 7);
+  profiles.push(p); store.save('profiles');
+  const extra = profiles.length === 1 ? { 'Set-Cookie': `lf_profile=${sign(p.id)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000` } : {};
+  send(res, 200, JSON.stringify(pubProfile(p)), 'application/json', extra);
+}, { open: true });
+
+route('PUT', '/api/profiles/:id', async (req, res, { profile, params }) => {
+  const p = store.get('profiles').find((x) => x.id === params.id); if (!p) return fail(res, 404, 'No such profile');
+  if (!isAdmin(profile) && profile?.id !== p.id) return fail(res, 403, 'Not allowed');
+  const b = await body(req);
+  if (b.name) p.name = String(b.name).slice(0, 30);
+  if (/^#[0-9a-f]{6}$/i.test(b.color || '')) p.color = b.color;
+  if (isAdmin(profile)) {
+    if ([7, 13, 16, 18].includes(+b.maturity)) p.maturity = +b.maturity;
+    if ('kids' in b) p.kids = !!b.kids;
+    if ('admin' in b && p.id !== profile.id) p.admin = !!b.admin && !p.kids;
+    if (p.kids) p.maturity = Math.min(p.maturity, 7);
+  }
+  if ('pin' in b) p.pin = b.pin ? hashPin(String(b.pin)) : null;
+  store.save('profiles'); json(res, pubProfile(p));
+});
+route('DELETE', '/api/profiles/:id', (req, res, { profile, params }) => {
+  if (!isAdmin(profile)) return fail(res, 403, 'Only admins can remove profiles');
+  if (params.id === profile.id) return fail(res, 400, 'You can\u2019t remove the profile you are using');
+  store.set('profiles', store.get('profiles').filter((p) => p.id !== params.id));
+  delete store.get('userdata')[params.id]; store.save('userdata'); json(res, { ok: true });
+});
+const pinTries = new Map();
+route('POST', '/api/select', async (req, res) => {
+  const b = await body(req); const p = store.get('profiles').find((x) => x.id === b.id);
+  if (!p) return fail(res, 404, 'No such profile');
+  if (p.pin) {
+    const t = pinTries.get(p.id) || { n: 0, until: 0 };
+    if (Date.now() < t.until) return fail(res, 429, 'Too many tries. Wait a minute.');
+    if (hashPin(String(b.pin || '')) !== p.pin) { t.n++; if (t.n >= 5) { t.n = 0; t.until = Date.now() + 60000; } pinTries.set(p.id, t); return fail(res, 401, 'Wrong PIN'); }
+    pinTries.delete(p.id);
+  }
+  send(res, 200, JSON.stringify(pubProfile(p)), 'application/json', { 'Set-Cookie': `lf_profile=${sign(p.id)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000` });
+}, { open: true });
+
+route('GET', '/api/home', (req, res, { profile }) => {
+  const h = cat.home(profile); const u = store.user(profile.id);
+  h.notices = store.get('requests').filter((r) => r.status === 'arrived' && u.reminders.includes(r.id)).map((r) => ({ id: r.id, title: r.title, itemId: r.itemId }));
+  json(res, h);
+});
+route('GET', '/api/browse', (req, res, { profile, q }) => json(res, cat.browse(profile, q.get('type'), q.get('genre'), q.get('sort'))));
+route('GET', '/api/item/:id', (req, res, { profile, params }) => {
+  const it = lib.get(params.id); if (!it) return fail(res, 404, 'Not found');
+  const check = it.type === 'episode' ? lib.get(it.showId) || it : it;
+  if (!cat.canSee(check, profile)) return fail(res, 403, 'Not available on this profile');
+  json(res, cat.pub(it, profile, undefined, true));
+});
+route('GET', '/api/search', (req, res, { profile, q }) => json(res, cat.search(profile, q.get('q'), Object.fromEntries(['type', 'audio', 'subs', 'access', 'maxRating', 'maxMin', 'genre'].map((k) => [k, q.get(k) || null])))));
+route('GET', '/api/facets', (req, res, { profile }) => json(res, cat.facets(profile)));
+
+route('POST', '/api/progress', async (req, res, { profile }) => {
+  const b = await body(req); const it = lib.get(b.id); if (!it?.file) return fail(res, 404, 'Not found');
+  const u = store.user(profile.id); const pos = Math.max(0, +b.pos || 0), dur = Math.max(0, +b.dur || 0);
+  const prev = u.progress[it.id];
+  const done = dur > 0 && (pos / dur > 0.92 || dur - pos < 120 && dur > 600);
+  u.progress[it.id] = { pos: done ? 0 : pos, dur, done, updated: Date.now() };
+  if (done && !prev?.done) store.get('plays').push({ id: it.id, showId: it.showId || null, profile: profile.id, at: Date.now() });
+  if (!it.runtime && dur) it.runtime = Math.round(dur / 60);
+  const plays = store.get('plays'); if (plays.length > 5000) plays.splice(0, plays.length - 5000);
+  store.save('plays'); store.touchUser(); json(res, { ok: true, done });
+});
+route('POST', '/api/watched/:id', async (req, res, { profile, params }) => {
+  const it = lib.get(params.id); if (!it) return fail(res, 404, 'Not found');
+  const b = await body(req); const u = store.user(profile.id);
+  const ids = it.type === 'show' ? it.episodeIds : [it.id];
+  for (const x of ids) { if (b.watched === false) delete u.progress[x]; else u.progress[x] = { pos: 0, dur: lib.get(x).probe?.dur || 0, done: true, updated: Date.now() }; }
+  store.touchUser(); json(res, { ok: true });
+});
+route('POST', '/api/list/:id', (req, res, { profile, params }) => {
+  const u = store.user(profile.id); const i = u.list.indexOf(params.id);
+  if (i > -1) u.list.splice(i, 1); else if (lib.get(params.id)) u.list.unshift(params.id);
+  store.touchUser(); json(res, { inList: i === -1 });
+});
+route('POST', '/api/rate/:id', async (req, res, { profile, params }) => {
+  const b = await body(req); const u = store.user(profile.id); const r = [-1, 1, 2].includes(+b.r) ? +b.r : 0;
+  if (r && u.ratings[params.id] !== r) u.ratings[params.id] = r; else delete u.ratings[params.id];
+  store.touchUser(); json(res, { myRating: u.ratings[params.id] || 0 });
+});
+route('POST', '/api/moments', async (req, res, { profile }) => {
+  const b = await body(req); if (!lib.get(b.id)) return fail(res, 404, 'Not found');
+  const u = store.user(profile.id); u.moments.unshift({ id: b.id, t: Math.floor(+b.t || 0), at: Date.now(), mid: crypto.randomBytes(4).toString('hex') });
+  u.moments = u.moments.slice(0, 200); store.touchUser(); json(res, { ok: true });
+});
+route('DELETE', '/api/moments/:mid', (req, res, { profile, params }) => { const u = store.user(profile.id); u.moments = u.moments.filter((m) => m.mid !== params.mid); store.touchUser(); json(res, { ok: true }); });
+route('PUT', '/api/prefs', async (req, res, { profile }) => { const b = await body(req); const u = store.user(profile.id); if ('autoplayNext' in b) u.prefs.autoplayNext = !!b.autoplayNext; if (b.subLang !== undefined) u.prefs.subLang = String(b.subLang || ''); if (b.subSize) u.prefs.subSize = String(b.subSize); store.touchUser(); json(res, u.prefs); });
+
+route('GET', '/api/my', (req, res, { profile }) => {
+  const u = store.user(profile.id), top = cat.top10();
+  const P = (i) => cat.pub(i, profile, top);
+  const ok = (i) => i && cat.canSee(i.type === 'episode' ? lib.get(i.showId) || i : i, profile);
+  const history = Object.entries(u.progress).filter(([, p]) => p.done).sort((a, b) => b[1].updated - a[1].updated).map(([id, p]) => ({ it: lib.get(id), at: p.updated })).filter((x) => ok(x.it)).slice(0, 20).map((x) => ({ ...P(x.it), watchedAt: x.at }));
+  const reqs = store.get('requests');
+  json(res, {
+    list: u.list.map((id) => lib.get(id)).filter(ok).map(P),
+    continue: cat.continueWatching(profile).map((id) => P(lib.get(id))),
+    moments: u.moments.map((m) => ({ ...m, item: ok(lib.get(m.id)) ? P(lib.get(m.id)) : null })).filter((m) => m.item),
+    reminders: reqs.filter((r) => u.reminders.includes(r.id)),
+    history
+  });
+});
+route('GET', '/api/newhot', async (req, res, { profile }) => {
+  const top = cat.top10(), u = store.user(profile.id); const P = (i) => cat.pub(i, profile, top);
+  const week = Date.now() - 7 * 86400000;
+  const arrived = cat.titles(profile).filter((t) => t.added > week).sort((a, b) => b.added - a.added).slice(0, 30).map(P);
+  const newEps = lib.all('episode').filter((e) => e.added > week && lib.get(e.showId) && cat.canSee(lib.get(e.showId), profile) && lib.get(e.showId).firstAdded < e.added - 3600000).sort((a, b) => b.added - a.added).slice(0, 20).map(P);
+  const requests = store.get('requests').filter((r) => r.status !== 'arrived' || r.arrivedAt > week).map((r) => ({ ...r, remind: u.reminders.includes(r.id), byName: store.get('profiles').find((p) => p.id === r.by)?.name || '' }));
+  json(res, { arrived, newEpisodes: newEps, requests, top10: top.map((id) => lib.get(id)).filter((i) => i && cat.canSee(i, profile)).map(P), live: profile.kids ? [] : (await liveChannels()).map((c, i) => ({ i, name: c.name, num: c.num, logo: c.logo })) });
+});
+route('POST', '/api/requests', async (req, res, { profile }) => {
+  const b = await body(req); if (!b.title?.trim()) return fail(res, 400, 'Title is required');
+  const r = { id: crypto.randomBytes(5).toString('hex'), title: b.title.trim().slice(0, 120), type: ['movie', 'show'].includes(b.type) ? b.type : 'movie', note: String(b.note || '').slice(0, 300), by: profile.id, at: Date.now(), status: 'waiting', expected: /^\d{4}-\d{2}-\d{2}$/.test(b.expected || '') ? b.expected : '' };
+  store.get('requests').push(r); store.save('requests');
+  const u = store.user(profile.id); u.reminders.push(r.id); store.touchUser();
+  lib.onScan(); json(res, r);
+});
+route('DELETE', '/api/requests/:id', (req, res, { profile, params }) => {
+  const r = store.get('requests').find((x) => x.id === params.id); if (!r) return fail(res, 404, 'Not found');
+  if (!isAdmin(profile) && r.by !== profile.id) return fail(res, 403, 'Not allowed');
+  store.set('requests', store.get('requests').filter((x) => x.id !== params.id)); json(res, { ok: true });
+});
+route('POST', '/api/remind/:id', (req, res, { profile, params }) => {
+  const u = store.user(profile.id); const i = u.reminders.indexOf(params.id);
+  if (i > -1) u.reminders.splice(i, 1); else u.reminders.push(params.id);
+  store.touchUser(); json(res, { remind: i === -1 });
+});
+route('GET', '/api/clips', (req, res, { profile, q }) => {
+  const scope = q.get('scope');
+  let pool = lib.all().filter((i) => i.file && (i.probe?.dur || (i.runtime || 0) * 60) > 120);
+  pool = pool.filter((i) => cat.canSee(i.type === 'episode' ? lib.get(i.showId) || i : i, profile));
+  if (scope === 'home') pool = pool.filter((i) => i.type === 'video');
+  else if (scope === 'list') { const l = new Set(store.user(profile.id).list); pool = pool.filter((i) => l.has(i.id) || l.has(i.showId)); }
+  else pool = pool.filter((i) => i.type !== 'video');
+  // one clip per show, shuffled
+  const seen = new Set(); pool.sort(() => Math.random() - 0.5);
+  const top = cat.top10();
+  const out = pool.filter((i) => { const k = i.showId || i.id; if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 20).map((i) => {
+    const d = i.probe?.dur || i.runtime * 60; const start = Math.floor(d * (0.15 + Math.random() * 0.6));
+    return { item: cat.pub(i, profile, top), start, len: 30, playback: cat.playbackPlan(i) };
+  });
+  json(res, out);
+});
+route('POST', '/api/markers/:id', async (req, res, { profile, params }) => {
+  const it = lib.get(params.id); if (!it) return fail(res, 404, 'Not found');
+  if (profile.kids) return fail(res, 403, 'Not allowed');
+  const key = it.type === 'episode' ? it.showId : it.id; const b = await body(req);
+  const m = store.get('markers');
+  if (b.clear) delete m[key]; else m[key] = { introStart: Math.max(0, +b.introStart || 0), introEnd: Math.max(0, +b.introEnd || 0) };
+  store.save('markers'); json(res, m[key] || {});
+});
+
+route('GET', '/api/settings', (req, res, { profile }) => { if (!isAdmin(profile)) return fail(res, 403, 'Admins only'); const { secret: _, ...s } = store.get('settings'); json(res, s); });
+route('PUT', '/api/settings', async (req, res, { profile }) => {
+  if (!isAdmin(profile)) return fail(res, 403, 'Admins only');
+  const b = await body(req); const s = store.get('settings');
+  for (const k of ['allowRemux', 'allowFullConvert']) if (k in b) s[k] = !!b[k];
+  if ('maxConverting' in b) s.maxConverting = Math.max(0, Math.min(4, +b.maxConverting || 0));
+  if ('scanMinutes' in b) { s.scanMinutes = Math.max(0, Math.min(1440, +b.scanMinutes || 0)); schedule(); }
+  if ('liveM3u' in b) { s.liveM3u = String(b.liveM3u || '').trim(); liveCache.at = 0; }
+  if (b.serverName) s.serverName = String(b.serverName).slice(0, 40);
+  store.save('settings'); const { secret: _, ...out } = s; json(res, out);
+});
+route('POST', '/api/scan', (req, res, { profile }) => { if (!isAdmin(profile)) return fail(res, 403, 'Admins only'); setImmediate(() => lib.scan()); json(res, { ok: true }); });
+let cpuPrev = os.cpus().map((c) => c.times);
+route('GET', '/api/server', (req, res) => {
+  const now = os.cpus().map((c) => c.times); let idle = 0, total = 0;
+  now.forEach((t, i) => { const p = cpuPrev[i] || t; const d = Object.keys(t).reduce((s, k) => s + t[k] - p[k], 0); total += d; idle += t.idle - p.idle; });
+  cpuPrev = now;
+  json(res, {
+    cpu: total ? Math.round(100 * (1 - idle / total)) : 0, memUsed: os.totalmem() - os.freemem(), memTotal: os.totalmem(), appMem: process.memoryUsage().rss,
+    streams: active.direct.size, converting: [...active.convert.values()].map((c) => (c.full ? 'full' : 'audio')),
+    queue: { probe: lib.probeQ.length, thumbs: lib.thumbQ.length }, items: lib.items.size, scanning: lib.scanning, lastScan: lib.lastScan
+  });
+});
+route('GET', '/api/live', async (req, res, { profile }) => json(res, profile.kids ? [] : (await liveChannels()).map((c, i) => ({ i, name: c.name, num: c.num, logo: c.logo }))));
+
+// media
+const canPlay = (profile, it) => it && cat.canSee(it.type === 'episode' ? lib.get(it.showId) || it : it, profile);
+route('GET', '/img/:id/:kind', (req, res, { profile, params }) => {
+  const it = lib.get(params.id); if (!it) return fail(res, 404, 'Not found');
+  const p = params.kind === 'poster' ? it.poster : params.kind === 'backdrop' ? it.backdrop : (it.thumb || (it.file ? lib.thumbPath(it) : null));
+  if (!p || !fs.existsSync(p)) return fail(res, 404, 'No image');
+  serveFile(req, res, p, null, { cache: 'private, max-age=86400' });
+});
+route('GET', '/stream/:id', (req, res, { profile, params, q }) => {
+  const it = lib.get(params.id); if (!it?.file || !canPlay(profile, it)) return fail(res, 404, 'Not found');
+  const headers = q.get('dl') ? { 'Content-Disposition': `attachment; filename="${encodeURIComponent(path.basename(it.file.path))}"` } : {};
+  serveFile(req, res, it.file.path, MIME['.' + it.file.ext] === 'video/x-matroska' ? 'video/webm' : null, { track: true, headers });
+});
+route('GET', '/stream/:id/convert', (req, res, { profile, params, q }) => {
+  const it = lib.get(params.id); if (!it?.file || !canPlay(profile, it)) return fail(res, 404, 'Not found');
+  convert(req, res, it.file.path, { t: +q.get('t') || 0, audio: +q.get('a') || 0, full: q.get('full') === '1', profile });
+});
+route('GET', '/trailer/:id', (req, res, { profile, params }) => { const it = lib.get(params.id); if (!it?._trailerPath || !canPlay(profile, it)) return fail(res, 404, 'Not found'); serveFile(req, res, it._trailerPath, null, { track: true }); });
+route('GET', '/subs/:id/:key', async (req, res, { profile, params }) => {
+  const it = lib.get(params.id); if (!it?.file || !canPlay(profile, it)) return fail(res, 404, 'Not found');
+  const key = params.key.replace(/\.vtt$/, '');
+  if (key[0] === 'f') {
+    const s = it.subs[+key.slice(1)]; if (!s) return fail(res, 404, 'Not found');
+    const txt = fs.readFileSync(s.file, 'utf8');
+    return send(res, 200, s.file.endsWith('.vtt') ? txt : srtToVtt(txt), MIME['.vtt'], { 'Cache-Control': 'private, max-age=3600' });
+  }
+  if (key[0] === 'e' && lib.hasFfmpeg) {
+    const cache = path.join(store.dir, 'cache', 'subs', hid(it.file.key + it.file.mtime + key) + '.vtt');
+    if (!fs.existsSync(cache)) {
+      const out = await lib.run('ffmpeg', ['-v', 'quiet', '-y', '-i', it.file.path, '-map', `0:s:${+key.slice(1)}`, '-f', 'webvtt', cache], 180000);
+      if (out == null || !fs.existsSync(cache)) return fail(res, 500, 'Could not read subtitles');
+    }
+    return serveFile(req, res, cache, MIME['.vtt']);
+  }
+  fail(res, 404, 'Not found');
+});
+route('GET', '/live/:i', async (req, res, { profile, params }) => {
+  if (profile.kids) return fail(res, 403, 'Not available');
+  const ch = (await liveChannels())[+params.i]; if (!ch) return fail(res, 404, 'No such channel');
+  convert(req, res, ch.url, { live: true, full: store.get('settings').allowFullConvert, profile });
+});
+
+// ---------------- server ----------------
+const server = http.createServer(async (req, res) => {
+  try {
+    if (PASSWORD) {
+      const a = (req.headers.authorization || '').split(' ')[1];
+      const pw = a ? Buffer.from(a, 'base64').toString().split(':').slice(1).join(':') : '';
+      if (pw.length !== PASSWORD.length || !crypto.timingSafeEqual(Buffer.from(pw), Buffer.from(PASSWORD))) { res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="Lumenflix"' }); return res.end('Password required'); }
+    }
+    const u = new URL(req.url, 'http://x'); const pathname = decodeURIComponent(u.pathname);
+    const method = req.method === 'HEAD' ? 'GET' : req.method;
+    for (const r of routes) {
+      if (r.method !== method) continue;
+      const m = pathname.match(r.re); if (!m) continue;
+      const profile = currentProfile(req);
+      if (!r.opt.open && !profile) return fail(res, 401, 'Pick a profile first');
+      return await r.fn(req, res, { profile, params: m.groups || {}, q: u.searchParams });
+    }
+    if (pathname.startsWith('/api/')) return fail(res, 404, 'Unknown endpoint');
+    // static files; anything else is the app shell
+    const f = path.normalize(path.join(PUBLIC, pathname));
+    if (f.startsWith(PUBLIC + path.sep) && fs.existsSync(f) && fs.statSync(f).isFile()) return serveFile(req, res, f, null, { cache: 'no-cache' });
+    serveFile(req, res, path.join(PUBLIC, 'index.html'), null, { cache: 'no-cache' });
+  } catch (e) {
+    log('error', req.url, e.stack);
+    if (!res.headersSent) fail(res, 500, 'Something went wrong'); else res.end();
+  }
+});
+
+let scanTimer;
+function schedule() { clearInterval(scanTimer); const m = store.get('settings').scanMinutes; if (m > 0) scanTimer = setInterval(() => lib.scan(), m * 60000); }
+
+(async () => {
+  await lib.init();
+  lib.scan(); schedule();
+  server.listen(PORT, () => log(`Lumenflix running on http://0.0.0.0:${PORT}  (libraries: ${lib.libs.map((l) => `${l.name} -> ${l.path}`).join(', ')})`));
+})();
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { store.flushAll(); for (const c of active.convert.values()) c.proc.kill('SIGKILL'); process.exit(0); });
