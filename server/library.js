@@ -131,7 +131,7 @@ class Library {
       if (it.type !== 'show') continue;
       let eps = it.episodeIds.map((e) => items.get(e));
       const pairs = new Set(eps.map((e) => e.season + 'x' + e.episode));
-      if (pairs.size < eps.length) { // clashing numbers: order by file name instead
+      if (pairs.size < eps.length || it.private) { // clashing numbers: order by file name instead
         const coll = new Intl.Collator(undefined, { numeric: true });
         eps.sort((a, b) => a.season - b.season || coll.compare(a._name || a.file.path, b._name || b.file.path));
         const n = {}; for (const e of eps) { n[e.season] = (n[e.season] || 0) + 1; e.episode = n[e.season]; }
@@ -185,14 +185,16 @@ class Library {
       };
       items.set(showId, show);
     }
-    let m = base.match(/S(\d{1,2})[ ._-]?E(\d{1,3})(?:[-E]+\d{1,3})?/i) || base.match(/(\d{1,2})x(\d{2,3})/);
+    // Private sections are plain collections: no seasons or episode numbers are read from names.
+    let m = show.private ? null : base.match(/S(\d{1,2})[ ._-]?E(\d{1,3})(?:[-E]+\d{1,3})?/i) || base.match(/(\d{1,2})x(\d{2,3})/);
     let season = m ? +m[1] : null, episode = m ? +m[2] : null;
+    if (show.private) { season = 1; episode = 0; }
     if (season == null) { const sm = path.basename(dir).match(/season\s*(\d+)/i); season = sm ? +sm[1] : (/specials?/i.test(dir) ? 0 : 1); }
     if (episode == null) { const em = base.match(/(?:ep?|episode)[ ._-]?(\d{1,3})/i) || base.match(/(?:^|\D)(\d{1,3})(?:\D|$)/); episode = em ? +em[1] : 1; }
     const nfo = readNfo(path.join(dir, base + '.nfo')) || {};
     let epTitle = m ? cleanName(base.slice(base.indexOf(m[0]) + m[0].length).replace(/^[\s._-]+/, '')) : '';
     if (!epTitle || epTitle.toLowerCase() === show.title.toLowerCase()) epTitle = '';
-    if (!m && show.private) epTitle = cleanName(base) || base; // plain videos in a folder: use the file name
+    if (show.private) { const sub = parts.slice(1, -1).join(' / '); epTitle = (sub ? sub + ' / ' : '') + (cleanName(base) || base); } // plain videos: use the file name (and subfolder)
     const ep = {
       id: id(fileInfo.key), type: 'episode', lib: lib.name, showId, season: nfo.season ?? season, episode: nfo.episode ?? episode,
       title: nfo.title || epTitle || `Episode ${episode}`, plot: nfo.plot || '', runtime: nfo.runtime || null,
