@@ -10,7 +10,7 @@ const S = { me: null, profiles: [], prefs: {}, server: {}, lite: store.get('lite
 document.documentElement.classList.toggle('lite', S.lite);
 
 async function api(url, opts = {}) {
-  const o = { method: opts.method || 'GET', headers: {}, credentials: 'same-origin' };
+  const o = { method: opts.method || 'GET', headers: { 'X-Lumenflix': '1' }, credentials: 'same-origin' };
   if (opts.body !== undefined) { o.body = JSON.stringify(opts.body); o.headers['Content-Type'] = 'application/json'; }
   const r = await fetch(url, o);
   let data = null; try { data = await r.json(); } catch {}
@@ -74,7 +74,8 @@ const where = (i) => i.showTitle + (i.folderPath ? ' › ' + i.folderPath : '');
 const epName = (i) => i.private ? `${where(i)} · ${i.title}` : `${i.showTitle} · ${epCode(i)} · ${i.title}`;
 const vidLabel = (v) => !v ? '' : (v.h >= 2000 ? '4K' : v.h >= 1000 ? '1080p' : v.h >= 700 ? '720p' : v.h ? v.h + 'p' : '') + (v.hdr ? ' HDR' : '');
 let toastT; function toast(msg) { let t = $('.toast'); if (!t) { t = document.createElement('div'); t.className = 'toast'; t.setAttribute('role', 'status'); document.body.append(t); } t.textContent = msg; clearTimeout(toastT); toastT = setTimeout(() => t.remove(), 3200); }
-const imgTag = (src, alt = '') => src ? `<img src="${esc(src)}" alt="${esc(alt)}" loading="lazy" decoding="async" onerror="this.remove()">` : '';
+const imgTag = (src, alt = '') => src ? `<img src="${esc(src)}" alt="${esc(alt)}" loading="lazy" decoding="async" data-fb>` : '';
+document.addEventListener('error', (e) => { if (e.target.tagName === 'IMG' && e.target.hasAttribute('data-fb')) e.target.remove(); }, true);
 
 function dialog(html, onMount) {
   return new Promise((resolve) => {
@@ -599,7 +600,7 @@ function mountPlayer(it, startT) {
 
   // progress reporting (every 10s, on pause, on leave)
   let lastSent = 0;
-  const report = (force) => { if (it.live || !dur()) return; const t = now(); if (!force && Math.abs(t - lastSent) < 10) return; lastSent = t; const b = JSON.stringify({ id: it.id, pos: t, dur: dur() }); if (force && navigator.sendBeacon) navigator.sendBeacon('/api/progress', new Blob([b], { type: 'application/json' })); else post('/api/progress', JSON.parse(b)).catch(() => {}); };
+  const report = (force) => { if (it.live || !dur()) return; const t = now(); if (!force && Math.abs(t - lastSent) < 10) return; lastSent = t; const b = JSON.stringify({ id: it.id, pos: t, dur: dur() }); fetch('/api/progress', { method: 'POST', body: b, keepalive: true, credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Lumenflix': '1' } }).catch(() => {}); };
   v.addEventListener('pause', () => { report(true); $('#pplay').innerHTML = I.play(24); $('#pplay').setAttribute('aria-label', 'Play'); pl.classList.remove('idle'); });
   v.addEventListener('play', () => { $('#pplay').innerHTML = I.pause(26); $('#pplay').setAttribute('aria-label', 'Pause'); poke(); });
   v.addEventListener('timeupdate', () => {
@@ -848,7 +849,7 @@ on(/^\/new$/, async () => {
   render(`<div class="wrap">
     <div class="row-h"><h1 style="font-size:36px">New &amp; Hot</h1><span class="spacer"></span><button class="btn primary" id="req">Request a title</button></div>
     ${d.live.length ? `<section class="stack"><div class="row-h"><span class="tag" style="background:var(--live);color:#fff">LIVE</span><h2 style="font-size:22px">Live TV</h2><span class="muted" style="font-size:13px">From your TV tuner</span></div>
-      <div class="livegrid">${d.live.map((c) => `<a class="livecard" href="/live/${c.i}">${c.logo ? `<img src="${esc(c.logo)}" alt="" loading="lazy" onerror="this.remove()">` : ''}<span class="stack" style="gap:2px"><b style="font-weight:500">${esc(c.name)}</b><span class="muted" style="font-size:13px">${esc(c.num ? 'Channel ' + c.num : 'Watch live')}</span></span></a>`).join('')}</div></section>` : ''}
+      <div class="livegrid">${d.live.map((c) => `<a class="livecard" href="/live/${c.i}">${c.logo ? `<img src="${esc(c.logo)}" alt="" loading="lazy" data-fb>` : ''}<span class="stack" style="gap:2px"><b style="font-weight:500">${esc(c.name)}</b><span class="muted" style="font-size:13px">${esc(c.num ? 'Channel ' + c.num : 'Watch live')}</span></span></a>`).join('')}</div></section>` : ''}
     ${d.top10.length ? `<section class="rowsec"><div class="rowhead"><h2>Top 10 in your house this week</h2></div><div class="scroller">${d.top10.map((i, n) => topCard(i, n + 1)).join('')}</div></section>` : ''}
     ${d.arrived.length ? `<section class="rowsec"><div class="rowhead"><h2>Arrived this week</h2></div><div class="scroller">${d.arrived.map((i) => i.type === 'video' ? wideCard(i) : posterCard(i)).join('')}</div></section>` : ''}
     ${d.newEpisodes.length ? row({ id: 'ne', title: 'New episodes', kind: 'wide', items: d.newEpisodes }) : ''}
@@ -941,6 +942,13 @@ on(/^\/settings$/, async () => {
   const admin = S.me.admin; const s = admin ? await api('/api/settings') : null;
   const sw = (id, on, label, help) => `<div class="lrow" style="flex-wrap:nowrap"><span class="grow"><b style="font-weight:500">${label}</b><span class="muted" style="font-size:13px">${help}</span></span><button class="switch" role="switch" aria-checked="${!!on}" aria-label="${label}" data-sw="${id}"><i></i></button></div>`;
   render(`<div class="wrap" style="max-width:1200px"><h1 style="font-size:36px">Settings</h1><div class="tcols" style="gap:28px"><div class="main" style="gap:28px">
+    ${(() => { const sec = S.server.security || {}; const checks = [
+        [sec.password, 'House password is set', 'No house password. Add LUMENFLIX_PASSWORD to the compose file: anyone who finds your remote link could otherwise get in.'],
+        [!(sec.adminsWithoutPin || []).length, 'Every admin profile has a PIN', `Admin profile${(sec.adminsWithoutPin || []).length > 1 ? 's' : ''} without a PIN: ${(sec.adminsWithoutPin || []).join(', ')}. Add one in Manage profiles, so nobody else can change settings.`],
+        [!sec.remote || location.protocol === 'https:', 'Connection is encrypted', 'You\u2019re connected from outside your home without encryption. Use the https address.']
+      ]; const bad = checks.filter((c) => !c[0]); return S.me.admin ? `<section class="panel stack" style="gap:0;${bad.length ? 'border-color:var(--live)' : ''}"><h2 style="font-size:22px">Security</h2>
+      ${checks.map(([ok, good, badText]) => `<div class="lrow" style="flex-wrap:nowrap"><span style="font-size:18px;color:${ok ? 'var(--ok)' : 'var(--live)'}" aria-hidden="true">${ok ? '✓' : '!'}</span><span class="grow"><b style="font-weight:500">${esc(ok ? good : badText)}</b></span></div>`).join('')}
+      <p class="muted" style="margin:10px 0 0;font-size:13px">Wrong passwords and PINs are limited: after 5 tries, that device is locked out for a minute, then longer each time. Attempts are logged.</p></section>` : ''; })()}
     <section class="panel stack" style="gap:0"><h2 style="font-size:22px">This device</h2>
       ${sw('lite', S.lite, 'Lite mode', 'Plain backgrounds, no animations, no big background pictures. Best for older TVs and slow devices.')}
       ${sw('tint', S.tint, 'Colour-matched backgrounds', 'Tints title pages to match the poster.')}

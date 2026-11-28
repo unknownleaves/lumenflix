@@ -13,8 +13,8 @@ services:
       - "8443:8443"            # secure address for VR headsets & phone motion: https://<your-nas-ip>:8443
     environment:
       - TZ=Atlantic/Bermuda
-      # Optional: ask for a password before anything loads (useful if you open it to the internet)
-      # - LUMENFLIX_PASSWORD=change-me
+      # REQUIRED if Lumenflix can be reached from outside your home: a house password only you know
+      # - LUMENFLIX_PASSWORD=
       # Optional: name your own libraries instead of the three folders below.
       # Format: Name=type:/path;Name=type:/path   (type is movies, tv or home)
       # - LIBRARIES=Movies=movies:/media/movies;TV Shows=tv:/media/tv;Kids Movies=movies:/media/kids;Home Videos=home:/media/home
@@ -28,6 +28,18 @@ services:
     # Leave commented on ARM models such as the DH4300 Plus, where /dev/dri may not exist.
     # devices:
     #   - /dev/dri:/dev/dri
+    # Security hardening: the container can't gain privileges, keeps only the one permission it needs
+    # (reading your media whatever its file permissions), and can only write to its data folder and /tmp.
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - DAC_OVERRIDE
+    pids_limit: 200
     mem_limit: 768m
     cpus: 2.0
     # Intel NAS with Quick Sync: not needed, Lumenflix avoids video conversion by default.

@@ -10,6 +10,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { imageHostOK } = require('./security');
 
 const UA = 'Lumenflix/1.0 (self-hosted media server)';
 const RETRY_MISS = 7 * 86400000;   // title not found anywhere: look again in a week (or after a rename)
@@ -89,8 +90,15 @@ class Online {
     if (fs.existsSync(file)) return file;
     if (!this.on) return null;
     try {
-      const r = await fetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(15000) });
-      if (!r.ok) return null;
+      // Only download pictures from the known poster services, over https, following redirects only to them too
+      let u = url, r = null;
+      for (let hop = 0; hop < 4; hop++) {
+        if (!imageHostOK(u)) return null;
+        r = await fetch(u, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(15000), redirect: 'manual' });
+        if (r.status >= 300 && r.status < 400 && r.headers.get('location')) { u = new URL(r.headers.get('location'), u).toString(); continue; }
+        break;
+      }
+      if (!r || !r.ok || !/^image\//.test(r.headers.get('content-type') || '')) return null;
       const buf = Buffer.from(await r.arrayBuffer());
       if (buf.length < 500 || buf.length > 15e6) return null;
       fs.writeFileSync(file + '.tmp', buf); fs.renameSync(file + '.tmp', file);

@@ -83,7 +83,7 @@ You need a UGREEN NAS that runs **UGOS Pro** (the DXP series). GitHub builds the
 - **TV:** open the TV's web browser and go to the address above. Arrow keys on the remote move between items, and OK/Enter selects. You can also cast from your phone.
 - **Phone or tablet:** open the address, then use *Add to Home Screen* so it opens like an app.
 - **UGREEN remote links (`…ugdocker.link`):** UGREEN can give a container a web link that works from anywhere, already secure (https). Use the link for port **8787**, e.g. `app-8787-yourname.us14.ugdocker.link`. Because it's already https, VR headsets and phone motion work through it without the certificate warning. The port 8443 link works too. These links reach Lumenflix from the internet, so set `LUMENFLIX_PASSWORD` when you use them.
-- **Away from home:** don't expose port 8787 to the internet. The safe way is a VPN to your home network, such as UGREEN's own remote access, Tailscale or WireGuard. If you must expose it, set `LUMENFLIX_PASSWORD` in `docker-compose.yml`.
+- **Away from home:** don't expose port 8787 to the internet. The safe way is a VPN to your home network, such as UGREEN's own remote access, Tailscale or WireGuard. Whatever you use, set `LUMENFLIX_PASSWORD` (see *Security*).
 
 ---
 
@@ -131,6 +131,21 @@ Lumenflix uses the renderer from **[Lumen VR Player](https://github.com/unknownl
 - New files are read once (`ffprobe` for details and one thumbnail per video) at the lowest priority, one at a time. After that a scan only checks file dates.
 - **Lite mode** (Settings › This device) turns off big backgrounds and animations for older TVs.
 - Settings › *Server right now* shows processor use, memory and active streams.
+
+## Security
+
+Lumenflix is built to be safe to reach through a remote link, as long as you set a house password.
+
+- **House password** (`LUMENFLIX_PASSWORD`): required for any access from outside your home network. Without one, Lumenflix refuses outside connections. Choose a long password that only you know.
+- **Guessing protection:** after 5 wrong passwords or PINs, that device is locked out for 1 minute, then 2, 4… up to an hour. If more than 100 wrong passwords arrive in 10 minutes, outside attempts are paused while home keeps working. Attempts are logged in the container's log.
+- **PINs on admin profiles:** Settings › *Security* warns about any admin profile without one. Admins can change settings, so give them PINs.
+- **Only its own names:** Lumenflix only answers to its IP address, local names, `*.ugdocker.link` and Tailscale names. This blocks "DNS rebinding" attacks from websites you visit. Add other names in `ALLOWED_HOSTS` (comma-separated).
+- **Browser protections:** a strict content security policy, no embedding in other sites, no referrer leaks, and changes only accepted from Lumenflix's own pages.
+- **Outbound limits:** posters are only downloaded over https from the known poster services. Live TV channel lists must be network (http/rtsp) addresses, never files or the server itself, and ffmpeg may only open the protocols each job needs.
+- **Locked-down container:** read-only system, no privilege escalation, all Linux capabilities dropped except reading your media. Media folders are mounted read-only. The certificate key is readable only by its owner.
+- **Updates:** the image is rebuilt every week with the latest Alpine, Node and ffmpeg security fixes. Every GitHub action in the build is pinned to an exact commit.
+
+**If the container won't start after adding the hardening lines** (some older Docker versions), remove `read_only: true` first and tell whoever maintains your setup.
 
 ## Without Docker
 

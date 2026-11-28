@@ -11,6 +11,7 @@ const { Store } = require('./store');
 const { Library, id: hid } = require('./library');
 const { Catalog, maturity } = require('./catalog');
 const { Online } = require('./online');
+const SEC = require('./security');
 
 const PORT = +process.env.PORT || 8787;
 const DATA = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
@@ -37,7 +38,7 @@ const active = { direct: new Set(), convert: new Map() };
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.webm': 'video/webm', '.mkv': 'video/x-matroska', '.mov': 'video/quicktime', '.avi': 'video/x-msvideo', '.ts': 'video/mp2t', '.vtt': 'text/vtt; charset=utf-8' };
 function send(res, code, body, type = 'application/json; charset=utf-8', extra = {}) {
   const data = typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body);
-  res.writeHead(code, { 'Content-Type': type, 'Content-Length': Buffer.byteLength(data), 'X-Content-Type-Options': 'nosniff', ...extra });
+  res.writeHead(code, { 'Content-Type': type, 'Content-Length': Buffer.byteLength(data), ...extra });
   res.end(data);
 }
 const json = (res, obj, code = 200) => send(res, code, obj);
@@ -101,7 +102,7 @@ function convert(req, res, input, { t = 0, audio = 0, full = false, live = false
   const h = src?.w && src?.h ? Math.round(w * src.h / src.w / 2) * 2 : 0;
   if (hw) args.push('-hwaccel', 'vaapi', '-hwaccel_device', lib.hw.dev, '-hwaccel_output_format', 'vaapi');
   if (t > 0) args.push('-ss', String(t));
-  args.push('-i', input, '-map', '0:v:0', '-map', `0:a:${audio}?`, '-sn', '-dn');
+  args.push('-protocol_whitelist', live ? 'http,https,tcp,tls,crypto,udp,rtp,rtsp' : 'file', '-i', input, '-map', '0:v:0', '-map', `0:a:${audio}?`, '-sn', '-dn');
   if (hw && h) args.push('-vf', `scale_vaapi=w=${w}:h=${h}:format=nv12`, '-c:v', 'h264_vaapi', '-qp', '23', '-bf', '0');
   else if (full) args.push('-c:v', 'libx264', '-preset', w > 1280 ? 'superfast' : 'veryfast', '-crf', '23', '-vf', `scale='min(${w},iw)':-2`, '-pix_fmt', 'yuv420p');
   else args.push('-c:v', 'copy');
@@ -124,11 +125,13 @@ async function liveChannels() {
   if (!url) return [];
   if (liveCache.url === url && Date.now() - liveCache.at < 10 * 60000) return liveCache.channels;
   try {
-    const text = /^https?:/i.test(url) ? await (await fetch(url, { signal: AbortSignal.timeout(8000) })).text() : fs.readFileSync(url, 'utf8');
+    if (!/^https?:/i.test(url) || !SEC.streamURLOK(url)) throw new Error('the channel list must be an http(s) address on your network');
+    const r = await fetch(url, { signal: AbortSignal.timeout(8000), redirect: 'error' });
+    const text = (await r.text()).slice(0, 2e6);
     const ch = []; let cur = null;
     for (const line of text.split(/\r?\n/)) {
       if (line.startsWith('#EXTINF')) { const name = line.split(',').slice(1).join(',').trim(); const num = (line.match(/tvg-chno="([^"]+)"/) || line.match(/channel-number="([^"]+)"/) || [])[1]; const logo = (line.match(/tvg-logo="([^"]+)"/) || [])[1]; cur = { name, num: num || '', logo: logo || '' }; }
-      else if (line && !line.startsWith('#') && cur) { cur.url = line.trim(); ch.push(cur); cur = null; }
+      else if (line && !line.startsWith('#') && cur) { cur.url = line.trim(); if (SEC.streamURLOK(cur.url)) ch.push(cur); cur = null; }
     }
     liveCache = { at: Date.now(), url, channels: ch };
   } catch (e) { log('live playlist failed:', e.message); liveCache = { at: Date.now(), url, channels: [] }; }
@@ -158,6 +161,7 @@ route('GET', '/api/state', (req, res, { profile }) => json(res, {
   prefs: profile ? store.user(profile.id).prefs : null, hasFfmpeg: lib.hasFfmpeg, scanning: lib.scanning, lastScan: lib.lastScan,
   libraries: lib.libs.map((l) => ({ name: l.name, type: l.type, path: l.path, ok: fs.existsSync(l.path), count: lib.all().filter((i) => i.lib === l.name && i.type !== 'episode').length })),
   live: !!store.get('settings').liveM3u, httpsPort: httpsOn ? HTTPS_PORT : null,
+  security: { password: !!PASSWORD, remote: SEC.isRemote(req), adminsWithoutPin: store.get('profiles').filter((p) => p.admin && !p.pin).map((p) => p.name), profilesWithoutPin: store.get('profiles').filter((p) => !p.pin && !p.kids).length },
   convert: { remux: !!store.get('settings').allowRemux && lib.hasFfmpeg, full: !!store.get('settings').allowFullConvert && lib.hasFfmpeg, hw: !!lib.hw }
 }), { open: true });
 
@@ -168,7 +172,7 @@ route('POST', '/api/profiles', async (req, res, { profile }) => {
   const p = { id: crypto.randomBytes(6).toString('hex'), name: b.name.trim().slice(0, 30), color: /^#[0-9a-f]{6}$/i.test(b.color) ? b.color : '#3B6E8F', maturity: [7, 13, 16, 18].includes(+b.maturity) ? +b.maturity : 18, kids: !!b.kids, admin: profiles.length === 0 || (!!b.admin && !b.kids), pin: b.pin ? hashPin(String(b.pin)) : null };
   if (p.kids) p.maturity = Math.min(p.maturity, 7);
   profiles.push(p); store.save('profiles');
-  const extra = profiles.length === 1 ? { 'Set-Cookie': `lf_profile=${sign(p.id)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000` } : {};
+  const extra = profiles.length === 1 ? { 'Set-Cookie': `lf_profile=${sign(p.id)}; ${SEC.cookieFlags(req)}` } : {};
   send(res, 200, JSON.stringify(pubProfile(p)), 'application/json', extra);
 }, { open: true });
 
@@ -193,17 +197,18 @@ route('DELETE', '/api/profiles/:id', (req, res, { profile, params }) => {
   store.set('profiles', store.get('profiles').filter((p) => p.id !== params.id));
   delete store.get('userdata')[params.id]; store.save('userdata'); json(res, { ok: true });
 });
-const pinTries = new Map();
+const pinThrottle = new SEC.Throttle(5);
+const pwThrottle = new SEC.Throttle(5);
 route('POST', '/api/select', async (req, res) => {
   const b = await body(req); const p = store.get('profiles').find((x) => x.id === b.id);
   if (!p) return fail(res, 404, 'No such profile');
   if (p.pin) {
-    const t = pinTries.get(p.id) || { n: 0, until: 0 };
-    if (Date.now() < t.until) return fail(res, 429, 'Too many tries. Wait a minute.');
-    if (hashPin(String(b.pin || '')) !== p.pin) { t.n++; if (t.n >= 5) { t.n = 0; t.until = Date.now() + 60000; } pinTries.set(p.id, t); return fail(res, 401, 'Wrong PIN'); }
-    pinTries.delete(p.id);
+    const wait = pinThrottle.blocked(p.id + '|' + SEC.clientIP(req));
+    if (wait) return fail(res, 429, `Too many wrong PINs. Try again in ${Math.ceil(wait / 60)} minute${wait > 60 ? 's' : ''}.`);
+    if (!SEC.sameSecret(hashPin(String(b.pin || '')), p.pin, secret())) { pinThrottle.fail(p.id + '|' + SEC.clientIP(req)); log(`wrong PIN for profile ${p.name} from ${SEC.clientIP(req)}`); return fail(res, 401, 'Wrong PIN'); }
+    pinThrottle.ok(p.id + '|' + SEC.clientIP(req));
   }
-  send(res, 200, JSON.stringify(pubProfile(p)), 'application/json', { 'Set-Cookie': `lf_profile=${sign(p.id)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000` });
+  send(res, 200, JSON.stringify(pubProfile(p)), 'application/json', { 'Set-Cookie': `lf_profile=${sign(p.id)}; ${SEC.cookieFlags(req)}` });
 }, { open: true });
 
 route('GET', '/api/home', (req, res, { profile }) => {
@@ -356,7 +361,7 @@ route('PUT', '/api/settings', async (req, res, { profile }) => {
   for (const k of ['allowRemux', 'allowFullConvert']) if (k in b) s[k] = !!b[k];
   if ('maxConverting' in b) s.maxConverting = Math.max(0, Math.min(4, +b.maxConverting || 0));
   if ('scanMinutes' in b) { s.scanMinutes = Math.max(0, Math.min(1440, +b.scanMinutes || 0)); schedule(); }
-  if ('liveM3u' in b) { s.liveM3u = String(b.liveM3u || '').trim(); liveCache.at = 0; }
+  if ('liveM3u' in b) { const v = String(b.liveM3u || '').trim(); if (v && (!/^https?:\/\//i.test(v) || !SEC.streamURLOK(v))) return fail(res, 400, 'Use the http address of your tuner\u2019s channel list, e.g. http://192.168.1.50/lineup.m3u'); s.liveM3u = v; liveCache.at = 0; }
   if (b.serverName) s.serverName = String(b.serverName).slice(0, 40);
   if ('onlineMeta' in b) s.onlineMeta = !!b.onlineMeta;
   if ('tmdbKey' in b && !String(b.tmdbKey).startsWith('••••')) s.tmdbKey = String(b.tmdbKey || '').trim().slice(0, 400);
@@ -475,11 +480,27 @@ route('GET', '/live/:i', async (req, res, { profile, params }) => {
 // ---------------- server ----------------
 const server = http.createServer(async (req, res) => {
   try {
+    for (const [k, v] of Object.entries(SEC.securityHeaders(req))) res.setHeader(k, v);
+    // 1. Only answer to this server's own names (stops DNS-rebinding attacks from websites you visit)
+    if (!SEC.hostAllowed(req)) { log(`refused unknown host name "${req.headers.host}" from ${SEC.clientIP(req)}`); return send(res, 421, 'This address isn\u2019t allowed. If it\u2019s yours, add it to ALLOWED_HOSTS in the compose file.', 'text/plain; charset=utf-8'); }
+    // 2. From outside your home network, a house password is required
+    if (!PASSWORD && SEC.isRemote(req)) return send(res, 403, 'Lumenflix is being reached from outside your home network, but no password is set. Add LUMENFLIX_PASSWORD to the compose file and redeploy.', 'text/plain; charset=utf-8');
+    // 3. The house password, with guessing protection
     if (PASSWORD) {
-      const a = (req.headers.authorization || '').split(' ')[1];
-      const pw = a ? Buffer.from(a, 'base64').toString().split(':').slice(1).join(':') : '';
-      if (pw.length !== PASSWORD.length || !crypto.timingSafeEqual(Buffer.from(pw), Buffer.from(PASSWORD))) { res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="Lumenflix"' }); return res.end('Password required'); }
+      const who = SEC.clientIP(req), wait = pwThrottle.blocked(who) || (pwThrottle.lockdown && SEC.isRemote(req) ? 300 : 0);
+      if (wait) { res.writeHead(429, { 'Retry-After': String(wait), 'Content-Type': 'text/plain; charset=utf-8' }); return res.end(`Too many wrong passwords. Try again in ${Math.ceil(wait / 60)} minute${wait > 60 ? 's' : ''}.`); }
+      const a = String(req.headers.authorization || ''); const given = /^basic /i.test(a) ? Buffer.from(a.slice(6), 'base64').toString().split(':').slice(1).join(':') : null;
+      if (given === null || !SEC.sameSecret(given, PASSWORD, secret())) {
+        if (given !== null) {
+          const locked = pwThrottle.fail(who); log(`wrong password from ${who}${locked ? `, locked for ${locked}s` : ''}`);
+          if (pwThrottle.underAttack) await new Promise((r) => setTimeout(r, 2000)); // many failures everywhere: slow them all down
+        }
+        res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="Lumenflix", charset="UTF-8"', 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Password required');
+      }
+      pwThrottle.ok(who);
     }
+    // 4. Changes must come from Lumenflix's own pages
+    if (!SEC.sameOrigin(req)) { log(`refused cross-site ${req.method} ${req.url} from ${req.headers.origin || req.headers.referer}`); return send(res, 403, 'Refused: this request came from another website.', 'text/plain; charset=utf-8'); }
     const u = new URL(req.url, 'http://x'); const pathname = decodeURIComponent(u.pathname);
     const method = req.method === 'HEAD' ? 'GET' : req.method;
     for (const r of routes) {
@@ -514,6 +535,7 @@ function schedule() { clearInterval(scanTimer); const m = store.get('settings').
       if (!fs.existsSync(key) || !fs.existsSync(cert)) {
         log('creating a self-signed certificate for the secure address');
         execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '3650', '-subj', '/CN=Lumenflix', '-keyout', key, '-out', cert], { stdio: 'ignore' });
+        fs.chmodSync(key, 0o600);
       }
       // One port, both kinds of connection: https from browsers on your network, plain http from
       // relays such as UGREEN's remote links (…ugdocker.link), which add their own https in front.

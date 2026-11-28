@@ -12,6 +12,8 @@ services:
       - "8443:8443"            # secure address for VR headsets & phone motion: https://<your-nas-ip>:8443
     environment:
       - TZ=Atlantic/Bermuda
+      # REQUIRED if you use a remote link: a house password only you know (avoid $, # and spaces)
+      # - LUMENFLIX_PASSWORD=
     volumes:
       - ./data:/data                                   # saved inside this project's folder
       - /volume1/Media/Movies:/media/movies:ro
@@ -21,5 +23,17 @@ services:
     # Leave commented on ARM models such as the DH4300 Plus, where /dev/dri may not exist.
     # devices:
     #   - /dev/dri:/dev/dri
+    # Security hardening: the container can't gain privileges, keeps only the one permission it needs
+    # (reading your media whatever its file permissions), and can only write to its data folder and /tmp.
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - DAC_OVERRIDE
+    pids_limit: 200
     mem_limit: 768m
     cpus: 2.0
