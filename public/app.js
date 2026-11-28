@@ -100,13 +100,13 @@ function wideCard(i, opts = {}) {
   const [bg, fg] = pal(i.showId || i.id);
   const p = i.progress; const pct = p && p.dur && !p.done ? Math.min(100, 100 * p.pos / p.dur) : 0;
   const name = i.type === 'episode' ? i.showTitle : i.title;
-  const sub = i.type === 'episode' ? `${epCode(i)} · ${i.title}` : i.type === 'video' ? i.album : i.year;
+  const sub = i.type === 'episode' ? `${epCode(i)} · ${i.title}` : i.type === 'video' ? i.album : i.type === 'show' ? `${i.episodeCount} video${i.episodeCount === 1 ? '' : 's'}` : i.year;
   const left = p && p.dur && !p.done ? `${Math.max(1, Math.round((p.dur - p.pos) / 60))}m left` : fmtRun(i.runtime);
   const href = opts.href || `/watch/${i.id}`;
   return `<a class="wide" href="${href}" aria-label="${esc(name)} ${esc(sub || '')}">
     <div class="thumb" style="--c:${bg};--f:${fg}"><span class="ph-title">${esc(name)}</span>${imgTag(i.thumb || i.backdrop)}
     ${pct ? `<div class="bar"><i style="width:${pct}%"></i></div>` : ''}</div>
-    <div class="line"><span>${esc(sub || name)}</span><span class="muted">${esc(left || '')}</span></div></a>`;
+    <div class="line"><span>${esc(i.type === 'show' ? name : (sub || name))}</span><span class="muted">${esc(i.type === 'show' ? sub : (left || ''))}</span></div></a>`;
 }
 function topCard(i, n) {
   const [bg, fg] = pal(i.id);
@@ -263,7 +263,8 @@ const BROWSE = { '/shows': ['show', 'Shows'], '/movies': ['movie', 'Movies'], '/
 on(/^\/(shows|movies|home-videos|library\/[^/]+)$/, async (m, q) => {
   const libName = m[1].startsWith('library/') ? decodeURIComponent(m[1].slice(8)) : null;
   const libInfo = libName && (S.server.libraries || []).find((l) => l.name === libName);
-  const [type, title] = libName ? [libInfo?.type === 'home' ? 'video' : libInfo?.type === 'tv' ? 'show' : 'movie', libName] : BROWSE['/' + m[1]];
+  const [type, title] = libName ? [libInfo?.type === 'home' ? 'video' : libInfo?.type === 'tv' || libInfo?.type === 'private' ? 'show' : 'movie', libName] : BROWSE['/' + m[1]];
+  const framed = libInfo?.type === 'private';
   render(loading(), '/' + m[1], title);
   const genre = q.get('genre') || '', sort = q.get('sort') || 'added';
   const d = await api(libName ? `/api/browse?lib=${encodeURIComponent(libName)}&genre=${encodeURIComponent(genre)}&sort=${sort}` : `/api/browse?type=${type}&genre=${encodeURIComponent(genre)}&sort=${sort}`);
@@ -271,7 +272,7 @@ on(/^\/(shows|movies|home-videos|library\/[^/]+)$/, async (m, q) => {
   render(`<div class="wrap"><div class="row-h"><h1 style="font-size:36px">${title}</h1><span class="spacer"></span>
     <label class="field" style="flex-direction:row;align-items:center;gap:10px">Sort<select id="sort" class="input"><option value="added" ${sort === 'added' ? 'selected' : ''}>Recently added</option><option value="az" ${sort === 'az' ? 'selected' : ''}>A–Z</option><option value="year" ${sort === 'year' ? 'selected' : ''}>Newest year</option></select></label></div>
     ${d.genres.length > 1 ? `<div class="row-h">${['', ...d.genres].map((g) => `<a class="chip ${g === genre ? 'on' : ''}" style="display:inline-flex;align-items:center" href="${link(g, sort)}">${esc(g || 'All')}</a>`).join('')}</div>` : ''}
-    ${d.items.length ? `<div class="grid">${d.items.map((i) => type === 'video' ? wideCard(i) : posterCard(i)).join('')}</div>` : `<div class="empty">Nothing here yet.</div>`}</div>`, '/' + m[1], title);
+    ${d.items.length ? `<div class="grid" ${framed ? 'style="grid-template-columns:repeat(auto-fill,minmax(260px,1fr))"' : ''}>${d.items.map((i) => framed ? wideCard(i, { href: '/title/' + i.id }) : type === 'video' ? wideCard(i) : posterCard(i)).join('')}</div>` : `<div class="empty">Nothing here yet.</div>`}</div>`, '/' + m[1], title);
   $('#sort').onchange = (e) => go(link(genre, e.target.value), true);
 });
 
@@ -282,16 +283,16 @@ on(/^\/title\/(\w+)$/, async (m, q) => {
   if (q.get('play') === '1') { const t = it.type === 'show' ? it.next : null; return go(it.type === 'show' ? (t ? `/watch/${t.id}${t.pos ? '?t=' + Math.floor(t.pos) : ''}` : '/title/' + it.id) : `/watch/${it.id}${it.progress && !it.progress.done && it.progress.pos > 30 ? '?t=' + Math.floor(it.progress.pos) : ''}`, true); }
   const [bg, fg] = pal(it.id);
   const resume = it.type === 'show' ? it.next : (it.progress && !it.progress.done && it.progress.pos > 30 ? { id: it.id, pos: it.progress.pos } : { id: it.id, pos: 0 });
-  const playLabel = it.type === 'show' ? (resume && (resume.pos > 30 || resume.season > 1 || resume.episode > 1) ? `${resume.pos > 30 ? 'Resume' : 'Play'} S${resume.season} E${resume.episode}` : 'Play S1 E1') : resume.pos ? `Resume from ${fmtT(resume.pos)}` : 'Play';
+  const playLabel = it.private ? (resume?.pos > 30 ? 'Resume' : 'Play') : it.type === 'show' ? (resume && (resume.pos > 30 || resume.season > 1 || resume.episode > 1) ? `${resume.pos > 30 ? 'Resume' : 'Play'} S${resume.season} E${resume.episode}` : 'Play S1 E1') : resume.pos ? `Resume from ${fmtT(resume.pos)}` : 'Play';
   const playHref = resume ? `/watch/${resume.id}${resume.pos > 30 ? '?t=' + Math.floor(resume.pos) : ''}` : '#';
   const seasons = it.type === 'show' ? [...new Set(it.episodes.map((e) => e.season))] : [];
   const curSeason = +(q.get('s') || resume?.season || seasons[0] || 1);
   const v = it.video; const subs = it.subs || []; const auds = it.audio || [];
   const fileItem = it.type === 'show' ? null : it;
-  const meta = [it.year, it.type === 'show' ? `${it.seasonCount} season${it.seasonCount > 1 ? 's' : ''}` : fmtRun(it.runtime), it.genres.slice(0, 3).join(', '), it.rating].filter(Boolean);
+  const meta = it.private ? [`${it.episodeCount} video${it.episodeCount === 1 ? '' : 's'}`] : [it.year, it.type === 'show' ? `${it.seasonCount} season${it.seasonCount > 1 ? 's' : ''}` : fmtRun(it.runtime), it.genres.slice(0, 3).join(', '), it.rating].filter(Boolean);
   const bgStyle = `--tint:${S.tint ? bg : '#141417'};${!S.lite && it.backdrop ? `background-image:url('${it.backdrop}')` : ''}`;
   render(`<section class="thero" style="${bgStyle}"><div class="in">
-      <div class="poster hide-phone" style="--c:${bg};--f:${fg}"><span class="ph-kind">${kindLabel(it)}</span><span class="ph-title">${esc(it.title)}</span>${imgTag(it.poster)}</div>
+      ${it.private ? `<div class="thumb hide-phone" style="--c:${bg};--f:${fg};width:320px;flex:0 0 320px"><span class="ph-title">${esc(it.title)}</span>${imgTag(it.thumb)}</div>` : `<div class="poster hide-phone" style="--c:${bg};--f:${fg}"><span class="ph-kind">${kindLabel(it)}</span><span class="ph-title">${esc(it.title)}</span>${imgTag(it.poster)}</div>`}
       <div class="stack" style="flex:1 1 480px;gap:16px"><h1>${esc(it.title)}</h1>
         <div class="meta" style="color:var(--soft)">${meta.map((x) => `<span>${esc(x)}</span>`).join('<span>·</span>')}${v ? `<span class="badge">${esc(vidLabel(v))}</span>` : ''}${it.tag ? `<span class="tag">${esc(it.tag)}</span>` : ''}</div>
         ${it.tagline ? `<p class="soft" style="margin:0;font-style:italic">${esc(it.tagline)}</p>` : ''}
@@ -305,12 +306,12 @@ on(/^\/title\/(\w+)$/, async (m, q) => {
         </div></div></div></section>
     <div class="wrap"><div class="tcols"><div class="main">
       ${it.plot ? `<p style="margin:0;font-size:18px;line-height:1.6;color:var(--soft);max-width:780px">${esc(it.plot)}</p>` : ''}
-      ${it.type === 'show' ? `<section class="stack"><div class="row-h"><h2 style="font-size:24px">Episodes</h2><span class="spacer"></span>${seasons.length > 1 ? `<select class="input" id="season" aria-label="Season">${seasons.map((s) => `<option value="${s}" ${s === curSeason ? 'selected' : ''}>${s === 0 ? 'Specials' : 'Season ' + s}</option>`).join('')}</select>` : ''}</div>
+      ${it.type === 'show' ? `<section class="stack"><div class="row-h"><h2 style="font-size:24px">${it.private ? 'Videos' : 'Episodes'}</h2><span class="spacer"></span>${seasons.length > 1 ? `<select class="input" id="season" aria-label="Season">${seasons.map((s) => `<option value="${s}" ${s === curSeason ? 'selected' : ''}>${s === 0 ? 'Specials' : 'Season ' + s}</option>`).join('')}</select>` : ''}</div>
         <div class="eps">${it.episodes.filter((e) => e.season === curSeason).map((e) => { const p = e.progress; const pct = p && p.dur ? (p.done ? 100 : 100 * p.pos / p.dur) : 0; return `<a class="ep" href="/watch/${e.id}${p && !p.done && p.pos > 30 ? '?t=' + Math.floor(p.pos) : ''}">
           <div class="thumb" style="--c:${bg};--f:${fg}"><span class="ph-title" style="font-size:16px">E${e.episode}</span>${imgTag(e.thumb)}${pct ? `<div class="bar"><i style="width:${pct}%"></i></div>` : ''}</div>
           <div class="t"><b>${e.episode}. ${esc(e.title)}</b><span class="muted" style="font-size:13px">${esc(fmtRun(e.runtime))}${p?.done ? ' · Watched' : ''}</span>${e.plot ? `<p>${esc(e.plot)}</p>` : ''}</div></a>`; }).join('')}</div></section>` : ''}
       ${it.cast?.length ? `<section class="stack"><h2 style="font-size:22px">Cast</h2><div class="cast">${it.cast.slice(0, 10).map((c) => `<div class="person"><span class="face" aria-hidden="true">${esc(c.name.split(' ').map((x) => x[0]).slice(0, 2).join(''))}</span><span>${esc(c.name)}</span>${c.role ? `<span class="muted" style="font-size:13px">${esc(c.role)}</span>` : ''}</div>`).join('')}</div></section>` : ''}
-      ${S.me.admin && (it.type === 'movie' || it.type === 'show') ? `<p class="muted" style="margin:0;font-size:14px">Wrong poster or details? Rename the ${it.type === 'show' ? 'show\u2019s folder' : 'file or its folder'} to the exact title and year, e.g. <code>${esc(it.type === 'show' ? 'Northbound (2023)' : 'The Long Harbour (2024)')}</code>, and it updates on the next scan. <button class="btn small" id="refreshinfo" style="margin-left:6px">Refresh info</button></p>` : ''}
+      ${S.me.admin && !it.private && (it.type === 'movie' || it.type === 'show') ? `<p class="muted" style="margin:0;font-size:14px">Wrong poster or details? Rename the ${it.type === 'show' ? 'show\u2019s folder' : 'file or its folder'} to the exact title and year, e.g. <code>${esc(it.type === 'show' ? 'Northbound (2023)' : 'The Long Harbour (2024)')}</code>, and it updates on the next scan. <button class="btn small" id="refreshinfo" style="margin-left:6px">Refresh info</button></p>` : ''}
       ${it.similar?.length ? `<section class="rowsec"><div class="rowhead"><h2 style="font-size:22px">More like this</h2></div><div class="scroller">${it.similar.map((s) => posterCard(s)).join('')}</div></section>` : ''}
     </div>
     ${fileItem ? `<aside class="panel stack"><h2 style="font-size:18px">File info</h2><dl class="info">
@@ -340,7 +341,7 @@ function mountPlayer(it, startT) {
   const dur = () => it.duration || (P.mode === 'direct' && isFinite(v.duration) ? v.duration : 0);
   const now = () => P.offset + (v.currentTime || 0);
   const title = it.type === 'episode' ? it.showTitle : it.title;
-  const sub = it.type === 'episode' ? `${epCode(it)} · ${it.title}` : it.live ? 'Live TV' : [it.year, it.type === 'video' ? it.album : ''].filter(Boolean).join(' · ');
+  const sub = it.private ? it.title : it.type === 'episode' ? `${epCode(it)} · ${it.title}` : it.live ? 'Live TV' : [it.year, it.type === 'video' ? it.album : ''].filter(Boolean).join(' · ');
   const canCast = 'remote' in HTMLMediaElement.prototype || 'webkitShowPlaybackTargetPicker' in HTMLMediaElement.prototype;
   app.innerHTML = `<div class="player" id="pl" tabindex="-1">
     <video id="v" playsinline preload="auto" crossorigin="use-credentials"></video>

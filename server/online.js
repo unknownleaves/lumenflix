@@ -44,7 +44,7 @@ class Online {
   afterScan() {
     const meta = this.store.get('meta');
     for (const it of this.lib.items.values()) {
-      if (it.type !== 'movie' && it.type !== 'show') continue;
+      if ((it.type !== 'movie' && it.type !== 'show') || it.private) continue; // private libraries are never looked up online
       const m = meta[this.key(it)];
       if (m && !m.miss) this.apply(it, m);
       if (!this.on) continue;

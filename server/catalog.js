@@ -25,10 +25,12 @@ class Catalog {
   episodesOf(show) { return show.episodeIds.map((e) => this.lib.get(e)).filter(Boolean); }
   // Top-level things you browse: movies, shows, home videos
   titles(profile) { return this.lib.all().filter((i) => i.type !== 'episode' && this.canSee(i, profile)); }
+  // Everything except private libraries: used for the home page, search, New & Hot, clips, suggestions.
+  shared(profile) { return this.titles(profile).filter((i) => !i.private); }
 
   top10() {
     const since = Date.now() - 7 * DAY, counts = {};
-    for (const p of this.store.get('plays')) if (p.at > since) { const k = p.showId || p.id; counts[k] = (counts[k] || 0) + 1; }
+    for (const p of this.store.get('plays')) if (p.at > since) { const k = p.showId || p.id; if (this.lib.get(k)?.private) continue; counts[k] = (counts[k] || 0) + 1; }
     return Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([k]) => k);
   }
   tagFor(item, top) {
@@ -62,6 +64,7 @@ class Catalog {
     }
     if (item.type === 'video') o.album = item.album;
     if (item.type === 'show') { o.seasonCount = item.seasons.length; o.episodeCount = item.episodeIds.length; }
+    if (item.private) { o.private = true; o.poster = null; o.backdrop = null; o.tag = ''; if (this.lib.hasFfmpeg) o.thumb = `/img/${item.id}/thumb`; }
     if (u && item.file) { const p = u.progress[item.id]; if (p) o.progress = { pos: p.pos, dur: p.dur, done: !!p.done }; }
     if (full) {
       o.plot = item.plot; o.cast = item.cast || []; o.tagline = item.tagline || ''; o.hasTrailer = !!item.trailer;
@@ -124,7 +127,8 @@ class Catalog {
     const base = item.type === 'episode' ? this.lib.get(item.showId) : item;
     if (!base) return [];
     const g = new Set(base.genres || []);
-    return this.titles(profile).filter((t) => t.id !== base.id && t.type !== 'video')
+    if (base.private) return [];
+    return this.shared(profile).filter((t) => t.id !== base.id && t.type !== 'video')
       .map((t) => ({ t, s: (t.genres || []).filter((x) => g.has(x)).length }))
       .filter((x) => x.s > 0).sort((a, b) => b.s - a.s || b.t.added - a.t.added).slice(0, 12).map((x) => x.t);
   }
@@ -147,18 +151,18 @@ class Catalog {
   }
 
   home(profile) {
-    const top = this.top10(), titles = this.titles(profile), u = this.store.user(profile.id);
+    const top = this.top10(), titles = this.shared(profile), u = this.store.user(profile.id);
     const P = (i) => this.pub(i, profile, top);
     const byAdded = [...titles].sort((a, b) => b.added - a.added);
     const rows = [];
-    const cw = this.continueWatching(profile).map((id) => this.lib.get(id)).filter(Boolean);
+    const cw = this.continueWatching(profile).map((id) => this.lib.get(id)).filter((i) => i && !i.private);
     if (cw.length) rows.push({ id: 'continue', title: 'Continue watching', kind: 'wide', items: cw.map(P) });
-    const list = u.list.map((id) => this.lib.get(id)).filter((i) => i && this.canSee(i, profile));
+    const list = u.list.map((id) => this.lib.get(id)).filter((i) => i && !i.private && this.canSee(i, profile));
     if (list.length) rows.push({ id: 'list', title: 'My List', items: list.map(P) });
     const t10 = top.map((id) => this.lib.get(id)).filter((i) => i && this.canSee(i, profile));
     if (t10.length >= 3) rows.push({ id: 'top10', title: 'Top 10 in your house this week', kind: 'top', items: t10.map(P) });
     rows.push({ id: 'recent', title: 'Recently added', items: byAdded.filter((i) => i.type !== 'video').slice(0, 20).map(P) });
-    const loved = Object.entries(u.ratings).filter(([, r]) => r === 2).map(([id]) => this.lib.get(id)).filter(Boolean).sort((a, b) => b.added - a.added)[0];
+    const loved = Object.entries(u.ratings).filter(([, r]) => r === 2).map(([id]) => this.lib.get(id)).filter((i) => i && !i.private).sort((a, b) => b.added - a.added)[0];
     if (loved) { const s = this.similar(loved, profile); if (s.length) rows.push({ id: 'because', title: `Because you loved ${loved.title}`, items: s.map(P) }); }
     const gc = {};
     for (const t of titles) for (const g of t.genres || []) if (g !== 'Home video') gc[g] = (gc[g] || 0) + 1;
@@ -231,7 +235,7 @@ class Catalog {
 
     const runtimeOf = (i) => i.type === 'show' ? (this.episodesOf(i)[0]?.runtime || null) : i.runtime;
     const res = [];
-    for (const it of this.titles(profile)) {
+    for (const it of this.shared(profile)) {
       if (want.type && it.type !== want.type) continue;
       if (f.genre && !it.genres?.includes(f.genre)) continue;
       if (f.maxRating != null && maturity(it) > +f.maxRating) continue;
@@ -280,7 +284,7 @@ class Catalog {
   }
   facets(profile) {
     const audio = new Set(), subs = new Set(), genres = new Set();
-    for (const it of this.titles(profile)) {
+    for (const it of this.shared(profile)) {
       (it.genres || []).forEach((g) => genres.add(g));
       const f = it.type === 'show' ? this.episodesOf(it)[0] : it;
       if (!f?.file) continue;

@@ -20,7 +20,7 @@ const log = (...a) => console.log(new Date().toISOString().slice(0, 19), ...a);
 // LIBRARIES="Movies=movies:/media/movies;TV Shows=tv:/media/tv;Home Videos=home:/media/home"
 function parseLibs() {
   const env = process.env.LIBRARIES;
-  if (env) return env.split(';').filter(Boolean).map((s) => { const [name, rest] = s.split('='); const i = rest.indexOf(':'); let type = rest.slice(0, i).trim().toLowerCase(); if (!['movies', 'tv', 'home'].includes(type)) { console.log(`Library "${name.trim()}": type "${type}" isn't movies, tv or home, so it is treated as movies`); type = 'movies'; } return { name: name.trim(), type, path: rest.slice(i + 1).trim() }; });
+  if (env) return env.split(';').filter(Boolean).map((s) => { const [name, rest] = s.split('='); const i = rest.indexOf(':'); let type = rest.slice(0, i).trim().toLowerCase(); if (!['movies', 'tv', 'home', 'private'].includes(type)) { console.log(`Library "${name.trim()}": type "${type}" isn't movies, tv, home or private, so it is treated as movies`); type = 'movies'; } return { name: name.trim(), type, path: rest.slice(i + 1).trim() }; });
   const base = process.env.MEDIA_DIR || '/media';
   return [['Movies', 'movies', 'movies'], ['TV Shows', 'tv', 'tv'], ['Home Videos', 'home', 'home']].map(([name, type, d]) => ({ name, type, path: path.join(base, d) }));
 }
@@ -135,7 +135,7 @@ lib.onScan = () => {
   for (const r of reqs) {
     if (r.status === 'arrived') continue;
     const n = norm(r.title);
-    const hit = cat.titles({ maturity: 18 }).find((t) => norm(t.title) === n || (n.length > 4 && norm(t.title).includes(n)));
+    const hit = cat.shared({ maturity: 18 }).find((t) => norm(t.title) === n || (n.length > 4 && norm(t.title).includes(n)));
     if (hit) { r.status = 'arrived'; r.itemId = hit.id; r.arrivedAt = Date.now(); changed = true; log(`request arrived: ${r.title}`); }
   }
   if (changed) store.save('requests');
@@ -265,8 +265,8 @@ route('GET', '/api/my', (req, res, { profile }) => {
 route('GET', '/api/newhot', async (req, res, { profile }) => {
   const top = cat.top10(), u = store.user(profile.id); const P = (i) => cat.pub(i, profile, top);
   const week = Date.now() - 7 * 86400000;
-  const arrived = cat.titles(profile).filter((t) => t.added > week).sort((a, b) => b.added - a.added).slice(0, 30).map(P);
-  const newEps = lib.all('episode').filter((e) => e.added > week && lib.get(e.showId) && cat.canSee(lib.get(e.showId), profile) && lib.get(e.showId).firstAdded < e.added - 3600000).sort((a, b) => b.added - a.added).slice(0, 20).map(P);
+  const arrived = cat.shared(profile).filter((t) => t.added > week).sort((a, b) => b.added - a.added).slice(0, 30).map(P);
+  const newEps = lib.all('episode').filter((e) => !e.private && e.added > week && lib.get(e.showId) && cat.canSee(lib.get(e.showId), profile) && lib.get(e.showId).firstAdded < e.added - 3600000).sort((a, b) => b.added - a.added).slice(0, 20).map(P);
   const requests = store.get('requests').filter((r) => r.status !== 'arrived' || r.arrivedAt > week).map((r) => ({ ...r, remind: u.reminders.includes(r.id), byName: store.get('profiles').find((p) => p.id === r.by)?.name || '' }));
   json(res, { arrived, newEpisodes: newEps, requests, top10: top.map((id) => lib.get(id)).filter((i) => i && cat.canSee(i, profile)).map(P), live: profile.kids ? [] : (await liveChannels()).map((c, i) => ({ i, name: c.name, num: c.num, logo: c.logo })) });
 });
@@ -290,7 +290,7 @@ route('POST', '/api/remind/:id', (req, res, { profile, params }) => {
 route('GET', '/api/clips', (req, res, { profile, q }) => {
   const scope = q.get('scope');
   let pool = lib.all().filter((i) => i.file && (i.probe?.dur || (i.runtime || 0) * 60) > 120);
-  pool = pool.filter((i) => cat.canSee(i.type === 'episode' ? lib.get(i.showId) || i : i, profile));
+  pool = pool.filter((i) => !i.private && cat.canSee(i.type === 'episode' ? lib.get(i.showId) || i : i, profile));
   if (scope === 'home') pool = pool.filter((i) => i.type === 'video');
   else if (scope === 'list') { const l = new Set(store.user(profile.id).list); pool = pool.filter((i) => l.has(i.id) || l.has(i.showId)); }
   else pool = pool.filter((i) => i.type !== 'video');
@@ -351,8 +351,36 @@ route('GET', '/api/live', async (req, res, { profile }) => json(res, profile.kid
 
 // media
 const canPlay = (profile, it) => it && cat.canSee(it.type === 'episode' ? lib.get(it.showId) || it : it, profile);
+// Private libraries: thumbnails are cut from the video when asked for and kept only in memory, never written to disk.
+const memThumbs = new Map(); let memBusy = 0; const memWait = [];
+async function memThumb(it) {
+  const src = it.type === 'show' ? lib.get(it.episodeIds[0]) : it;
+  if (!src?.file || !lib.hasFfmpeg) return null;
+  const key = src.file.key + ':' + src.file.mtime;
+  if (memThumbs.has(key)) { const b = memThumbs.get(key); memThumbs.delete(key); memThumbs.set(key, b); return b; }
+  if (memBusy >= 2) await new Promise((r) => memWait.push(r));
+  memBusy++;
+  try {
+    const dur = src.probe?.dur || 0;
+    const grab = (t) => new Promise((resolve) => {
+      const p = spawn('nice', ['-n', '15', 'ffmpeg', '-v', 'quiet', '-ss', String(t), '-i', src.file.path, '-frames:v', '1', '-vf', 'scale=480:-2', '-q:v', '5', '-f', 'image2', '-c:v', 'mjpeg', 'pipe:1'], { stdio: ['ignore', 'pipe', 'ignore'] });
+      const chunks = []; p.stdout.on('data', (d) => chunks.push(d));
+      const timer = setTimeout(() => p.kill('SIGKILL'), 20000);
+      p.on('error', () => { clearTimeout(timer); resolve(null); });
+      p.on('close', () => { clearTimeout(timer); const b = Buffer.concat(chunks); resolve(b.length > 500 ? b : null); });
+    });
+    const buf = (await grab(dur ? Math.floor(dur * 0.15) : 60)) || (await grab(3));
+    if (buf) { memThumbs.set(key, buf); while (memThumbs.size > 300) memThumbs.delete(memThumbs.keys().next().value); }
+    return buf;
+  } finally { memBusy--; memWait.shift()?.(); }
+}
 route('GET', '/img/:id/:kind', async (req, res, { profile, params }) => {
   const it = lib.get(params.id); if (!it) return fail(res, 404, 'Not found');
+  if (it.private) {
+    if (!canPlay(profile, it.type === 'show' ? lib.get(it.episodeIds[0]) : it)) return fail(res, 404, 'Not found');
+    const buf = await memThumb(it);
+    return buf ? send(res, 200, buf, 'image/jpeg', { 'Cache-Control': 'private, no-store' }) : fail(res, 404, 'No image');
+  }
   let p = params.kind === 'poster' ? it.poster : params.kind === 'backdrop' ? it.backdrop : it.thumb;
   if (p && p.includes('#')) p = await online.ensureImage(p);   // web artwork: download once, then cached
   if ((!p || !fs.existsSync(p)) && params.kind === 'thumb' && it.file) p = lib.thumbPath(it);

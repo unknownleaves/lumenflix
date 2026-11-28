@@ -49,6 +49,16 @@ Any library with its own name gets its own tab and its own row on the home page.
 
 Here "Mystery" is the tab name, `movies` is the kind of content, and `/media/love` is the folder inside the container.
 
+#### Private sections (`private` type)
+
+`Mystery=private:/media/love` makes a section that keeps to itself:
+
+- **Folders only.** Each folder becomes one title, and every video inside it, including in subfolders, is listed under it. Loose videos sitting directly in the library folder are ignored.
+- **Only in its own tab.** It never appears on the home page, in Continue watching, Top 10, New & Hot, Clips, search or "More like this".
+- **Pictures come from the videos themselves.** Thumbnails are cut from a frame when you browse, kept only in memory, and never written to the NAS or cached by the browser. Nothing is looked up online.
+- Videos are listed in file-name order (`clip 2` comes before `clip 10`).
+- Hidden from kids profiles. For playback, Lumenflix still remembers each video's length and where you stopped.
+
 ## 2. Install on your UGREEN NAS
 
 You need a UGREEN NAS that runs **UGOS Pro** (the DXP series). GitHub builds the Lumenflix image automatically, so the NAS only downloads it.

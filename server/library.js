@@ -111,6 +111,7 @@ class Library {
         seen[key] ??= now;
         const dir = path.dirname(file), base = path.parse(file).name;
         const fileInfo = { path: file, size: st.size, mtime: st.mtimeMs, ext: path.extname(file).slice(1).toLowerCase(), key };
+        if (lib.type === 'private' && !rel.includes(path.sep)) continue; // private libraries: folders only, loose files ignored
         if (isExtra(rel)) {
           // attach trailers to their movie later
           if (/trailer/i.test(rel)) (this._trailers ??= []).push({ dir: /trailers?$/i.test(dir) ? path.dirname(dir) : dir, file });
@@ -118,7 +119,7 @@ class Library {
         }
         const subs = subsFor(dir, base, ls(dir));
         const added = seen[key];
-        if (lib.type === 'tv') this.addEpisode(items, lib, rel, file, base, dir, fileInfo, subs, added, ls);
+        if (lib.type === 'tv' || lib.type === 'private') this.addEpisode(items, lib, rel, file, base, dir, fileInfo, subs, added, ls);
         else if (lib.type === 'home') this.addHome(items, lib, rel, file, base, dir, fileInfo, subs, added);
         else this.addMovie(items, lib, rel, file, base, dir, fileInfo, subs, added, ls);
       }
@@ -128,7 +129,14 @@ class Library {
     // finalize shows
     for (const it of items.values()) {
       if (it.type !== 'show') continue;
-      const eps = it.episodeIds.map((e) => items.get(e)).sort((a, b) => a.season - b.season || a.episode - b.episode);
+      let eps = it.episodeIds.map((e) => items.get(e));
+      const pairs = new Set(eps.map((e) => e.season + 'x' + e.episode));
+      if (pairs.size < eps.length) { // clashing numbers: order by file name instead
+        const coll = new Intl.Collator(undefined, { numeric: true });
+        eps.sort((a, b) => a.season - b.season || coll.compare(a._name || a.file.path, b._name || b.file.path));
+        const n = {}; for (const e of eps) { n[e.season] = (n[e.season] || 0) + 1; e.episode = n[e.season]; }
+      }
+      eps = eps.sort((a, b) => a.season - b.season || a.episode - b.episode);
       it.episodeIds = eps.map((e) => e.id);
       it.added = Math.max(...eps.map((e) => e.added));
       it.firstAdded = Math.min(...eps.map((e) => e.added));
@@ -167,12 +175,13 @@ class Library {
     let show = items.get(showId);
     if (!show) {
       const ty = titleYear(showDirName);
-      const nfo = readNfo(path.join(showDir, 'tvshow.nfo')) || {};
+      const priv = lib.type === 'private';
+      const nfo = priv ? {} : readNfo(path.join(showDir, 'tvshow.nfo')) || {};
       show = {
         id: showId, type: 'show', lib: lib.name, title: nfo.title || ty.title, year: nfo.year || ty.year,
         plot: nfo.plot || '', genres: nfo.genres || [], rating: nfo.rating || '', cast: nfo.cast || [], tags: nfo.tags || [],
-        poster: findImage(showDir, ['poster', 'folder', 'cover']), backdrop: findImage(showDir, ['fanart', 'backdrop', 'background']),
-        dir: showDir, episodeIds: []
+        poster: priv ? null : findImage(showDir, ['poster', 'folder', 'cover']), backdrop: priv ? null : findImage(showDir, ['fanart', 'backdrop', 'background']),
+        dir: showDir, episodeIds: [], private: priv
       };
       items.set(showId, show);
     }
@@ -183,10 +192,11 @@ class Library {
     const nfo = readNfo(path.join(dir, base + '.nfo')) || {};
     let epTitle = m ? cleanName(base.slice(base.indexOf(m[0]) + m[0].length).replace(/^[\s._-]+/, '')) : '';
     if (!epTitle || epTitle.toLowerCase() === show.title.toLowerCase()) epTitle = '';
+    if (!m && show.private) epTitle = cleanName(base) || base; // plain videos in a folder: use the file name
     const ep = {
       id: id(fileInfo.key), type: 'episode', lib: lib.name, showId, season: nfo.season ?? season, episode: nfo.episode ?? episode,
       title: nfo.title || epTitle || `Episode ${episode}`, plot: nfo.plot || '', runtime: nfo.runtime || null,
-      thumb: findImage(dir, [base + '-thumb', base]), file: fileInfo, subs, added, year: nfo.year || null
+      thumb: show.private ? null : findImage(dir, [base + '-thumb', base]), file: fileInfo, subs, added, year: nfo.year || null, private: show.private, _name: rel
     };
     items.set(ep.id, ep);
     show.episodeIds.push(ep.id);
@@ -219,7 +229,7 @@ class Library {
       if (!it.file) continue;
       const p = probes[it.file.key];
       if (!p || p.mtime !== it.file.mtime) this.probeQ.push(it.id);
-      if ((it.type === 'episode' || it.type === 'video' || (it.type === 'movie' && !it.poster && !it.backdrop)) && !it.thumb && !fs.existsSync(this.thumbPath(it))) this.thumbQ.push(it.id);
+      if (!it.private && (it.type === 'episode' || it.type === 'video' || (it.type === 'movie' && !it.poster && !it.backdrop)) && !it.thumb && !fs.existsSync(this.thumbPath(it))) this.thumbQ.push(it.id);
     }
     this.pump();
   }
