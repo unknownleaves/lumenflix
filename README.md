@@ -38,17 +38,19 @@ Tips:
 
 ## 2. Install on your UGREEN NAS
 
+You need a UGREEN NAS that runs **UGOS Pro** (the DXP series). GitHub builds the Lumenflix image automatically, so the NAS only downloads it.
+
 1. In **App Center**, install **Docker**.
-2. In **Files**, create a folder named `docker/lumenflix-app`, then upload the contents of this zip into it (`Dockerfile`, `docker-compose.yml`, `server`, `public`, …).
-3. Create an empty folder named `docker/lumenflix`. Lumenflix saves profiles, settings and thumbnails here.
-4. Open `docker-compose.yml` (in the Docker app or any text editor) and change the left side of each `volumes` line to your own shared folders. On UGREEN these usually start with `/volume1/`. You can find a folder's full path in Files › right-click › Properties.
-5. In Docker, open **Project** (sometimes shown as **Compose**), choose **Create**, point it at the `docker/lumenflix-app` folder, and deploy. The first build downloads Node and ffmpeg, which takes a few minutes.
-6. In a browser, go to **http://YOUR-NAS-IP:8787**, for example `http://192.168.1.20:8787`.
-7. Create the first profile. It is the **admin**: it can add other profiles, set PINs and maturity levels, and change server settings.
+2. Open **Docker**, click **Project** in the left sidebar, then **Create**.
+3. Name the project `lumenflix`. For **Storage path**, create and choose a folder named `docker/lumenflix`. Profiles, settings and thumbnails are saved there.
+4. Paste the contents of [`docker-compose.ugreen.yml`](docker-compose.ugreen.yml) into the Compose box.
+5. Change the **left side** of the three media lines to your own folders. Files › right-click a folder › Properties shows its full path, usually starting with `/volume1/`. Remove any line you don't need, for example if you have no home videos.
+6. Click **Deploy** (or **Confirm**). The NAS downloads the image, about 60 MB, and starts Lumenflix.
+7. In a browser, go to **http://YOUR-NAS-IP:8787**, for example `http://192.168.1.20:8787`. Create the first profile; it becomes the **admin**.
 
-> Your NAS menus may be named a little differently depending on your UGOS version. The idea stays the same: a Docker **Compose project** built from this folder.
+**Updating:** in Docker › Project › lumenflix, stop the project, choose to pull or update the image, and start it again. Your profiles stay in `docker/lumenflix/data`.
 
-**Update:** upload the new files over the old ones, then rebuild the project in Docker. Your profiles and history are safe in `docker/lumenflix`.
+**Build it yourself instead:** upload this whole repo to a NAS folder and use [`docker-compose.yml`](docker-compose.yml), which builds from the `Dockerfile`.
 
 ## 3. Watch on…
 

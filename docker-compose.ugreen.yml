@@ -1,0 +1,20 @@
+# Lumenflix for UGREEN NAS — paste this into Docker › Project › Create.
+# Uses the ready-made image from GitHub, so the NAS doesn't build anything.
+# Change the LEFT side of each media line to your own folders (Files › right-click a folder › Properties shows its path).
+services:
+  lumenflix:
+    image: ghcr.io/unknownleaves/lumenflix:latest
+    container_name: lumenflix
+    restart: unless-stopped
+    init: true
+    ports:
+      - "8787:8787"
+    environment:
+      - TZ=Atlantic/Bermuda
+    volumes:
+      - ./data:/data                                   # saved inside this project's folder
+      - /volume1/Media/Movies:/media/movies:ro
+      - /volume1/Media/TV:/media/tv:ro
+      - /volume1/Family/Videos:/media/home:ro
+    mem_limit: 768m
+    cpus: 2.0
