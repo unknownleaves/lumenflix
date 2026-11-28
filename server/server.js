@@ -380,7 +380,7 @@ route('GET', '/api/server', (req, res) => {
   json(res, {
     cpu: total ? Math.round(100 * (1 - idle / total)) : 0, memUsed: os.totalmem() - os.freemem(), memTotal: os.totalmem(), appMem: process.memoryUsage().rss,
     streams: active.direct.size, converting: [...active.convert.values()].map((c) => (c.full ? 'full' : 'audio')),
-    queue: { probe: lib.probeQ.length, thumbs: lib.thumbQ.length, online: online.q.length }, items: lib.items.size, scanning: lib.scanning, lastScan: lib.lastScan
+    queue: { probe: lib.probeQ.length, thumbs: lib.thumbQ.length, online: online.q.length }, online: { ...online.stats, on: online.on }, items: lib.items.size, scanning: lib.scanning, lastScan: lib.lastScan
   });
 });
 route('GET', '/api/live', async (req, res, { profile }) => json(res, profile.kids ? [] : (await liveChannels()).map((c, i) => ({ i, name: c.name, num: c.num, logo: c.logo }))));

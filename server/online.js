@@ -12,7 +12,9 @@ const path = require('path');
 const crypto = require('crypto');
 
 const UA = 'Lumenflix/1.0 (self-hosted media server)';
-const RETRY_MISS = 7 * 86400000;
+const RETRY_MISS = 7 * 86400000;   // title not found anywhere: look again in a week (or after a rename)
+const RETRY_ERR = 30 * 60000;       // a service was down or refused: try again in 30 minutes
+const META_V = 2;                   // bump to re-check old results
 const norm = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/&/g, 'and').replace(/[^a-z0-9]+/g, ' ').trim();
 const strip = (h) => String(h || '').replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/\s+/g, ' ').trim();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -33,6 +35,7 @@ class Online {
   constructor(store, lib, log) {
     this.store = store; this.lib = lib; this.log = log;
     this.q = []; this.busy = false; this.queued = new Set();
+    this.stats = { found: 0, missed: 0, failed: 0, lastError: '' };
     this.artDir = path.join(store.dir, 'cache', 'art');
   }
   get on() { return this.store.get('settings').onlineMeta !== false; }
@@ -48,7 +51,7 @@ class Online {
       const m = meta[this.key(it)];
       if (m && !m.miss) this.apply(it, m);
       if (!this.on) continue;
-      if (!m || (m.miss && Date.now() - m.at > RETRY_MISS) || (m.src !== 'tmdb' && this.tmdb && !m.triedTmdb)) this.enqueue(it.id);
+      if (!m || m.v !== META_V && m.miss || (m.miss && Date.now() - m.at > (m.err ? RETRY_ERR : RETRY_MISS)) || (m.src !== 'tmdb' && this.tmdb && !m.triedTmdb)) this.enqueue(it.id);
     }
     this.pump();
   }
@@ -103,10 +106,12 @@ class Online {
       const id = this.q.shift(); this.queued.delete(id);
       const it = this.lib.get(id); if (!it) continue;
       const key = this.key(it);
-      let m = null;
-      try { m = await this.lookup(it); } catch (e) { this.log('online lookup failed:', it.title, '-', e.message); }
+      let m = null, err = null;
+      try { m = await this.lookup(it); } catch (e) { err = e.message; this.log('online lookup failed:', it.title, '-', e.message); }
       const meta = this.store.get('meta');
-      meta[key] = m ? { ...m, at: Date.now(), triedTmdb: !!this.tmdb } : { miss: true, at: Date.now(), triedTmdb: !!this.tmdb };
+      meta[key] = m ? { ...m, v: META_V, at: Date.now(), triedTmdb: !!this.tmdb } : { miss: true, v: META_V, err, at: Date.now(), triedTmdb: !!this.tmdb };
+      this.stats[m ? 'found' : err ? 'failed' : 'missed']++; if (err) this.stats.lastError = `${it.title}: ${err}`;
+      if (err) setTimeout(() => this.afterScan(), RETRY_ERR + 1000).unref?.();
       this.store.save('meta');
       if (m) { this.clear(it); this.apply(it, m); n++; }
       await sleep(400); // be polite to free services
@@ -127,9 +132,38 @@ class Online {
   }
 
   async lookup(it) {
-    if (this.tmdb) { const m = await (it.type === 'movie' ? this.tmdbMovie(it) : this.tmdbShow(it)); if (m) return m; }
-    if (it.type === 'movie') return (this.isAnime(it) && await this.jikan(it, 'movie')) || await this.itunes(it);
-    return (this.isAnime(it) && await this.jikan(it, 'tv')) || await this.tvmaze(it) || (!this.isAnime(it) && await this.jikan(it, 'tv'));
+    const anime = this.isAnime(it), movie = it.type === 'movie';
+    const sources = [
+      this.tmdb && (() => (movie ? this.tmdbMovie(it) : this.tmdbShow(it))),
+      anime && (() => this.jikan(it, movie ? 'movie' : 'tv')),
+      movie ? () => this.itunes(it) : () => this.tvmaze(it),
+      () => this.cinemeta(it, movie ? 'movie' : 'series'),
+      !movie && !anime && (() => this.jikan(it, 'tv'))
+    ].filter(Boolean);
+    const errors = [];
+    for (const src of sources) {
+      try { const m = await src(); if (m && (m.poster || m.plot)) { if (movie && !m.rating && m.src !== 'itunes' && !errors.length) { const r = await this.itunes(it).catch(() => null); if (r?.rating) m.rating = r.rating; } return m; } }
+      catch (e) { errors.push(e.message); }
+    }
+    if (errors.length) throw new Error(errors.join('; '));   // a source was down: try again later rather than "not found"
+    return null;
+  }
+  // ---- Cinemeta (IMDb-based catalogue used by Stremio; free, no key): movies and shows iTunes/TVmaze miss ----
+  async cinemeta(it, kind) {
+    const base = 'https://v3-cinemeta.strem.io';
+    const j = await this.get(`${base}/catalog/${kind}/top/search=${encodeURIComponent(it.title)}.json`);
+    const yr = (m) => +String(m.releaseInfo || m.year || m.released || '').slice(0, 4) || null;
+    const x = this.best(j?.metas, it, (m) => m.name, yr);
+    if (!x) return null;
+    const d = (x.id ? (await this.get(`${base}/meta/${kind}/${encodeURIComponent(x.id)}.json`).catch(() => null))?.meta : null) || x;
+    const big = (u) => (u ? String(u).replace('/poster/small/', '/poster/medium/') : null);
+    return {
+      src: 'cinemeta', title: d.name || x.name, year: yr(d) || yr(x), plot: strip(d.description || ''),
+      genres: (d.genres || d.genre || []).filter((g) => typeof g === 'string'), rating: '',
+      runtime: parseInt(d.runtime, 10) || null,
+      cast: (d.cast || []).filter((c) => typeof c === 'string').slice(0, 12).map((name) => ({ name })),
+      poster: big(d.poster || x.poster), backdrop: d.background || null
+    };
   }
   best(list, it, titleOf, yearOf) {
     let best = null, score = 0;
