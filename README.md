@@ -57,7 +57,9 @@ Here "Mystery" is the tab name, `movies` is the kind of content, and `/media/lov
 - **Only in its own tab.** It never appears on the home page, in Continue watching, Top 10, New & Hot, Clips, search or "More like this".
 - **Pictures come from the videos themselves.** Thumbnails are cut from a frame when you browse, kept only in memory, and never written to the NAS or cached by the browser. Nothing is looked up online.
 - **Its own home page.** The tab opens on a dashboard just for that section: a featured folder, then Continue watching, Newest videos, Recently added, My List and Watched recently, then the full list. Every named section, such as Anime, gets one too.
-- **No seasons or episode numbers.** Each folder is a plain collection. Videos are listed by name in file-name order (`clip 2` comes before `clip 10`), and videos in subfolders show as `Subfolder / name`.
+- **Browse folders like on a computer.** Opening a folder shows its subfolders, then the videos and pictures directly inside it. Open a subfolder to see what's in it, at any depth, with a path at the top (Mystery › Trip to Paris › Day 2) to go back.
+- **Subfolder pictures.** A subfolder's card uses a picture from inside it: `cover`, `folder`, `poster`, `thumb` or `front` if there is one, otherwise the first picture by name. With no pictures it uses a frame from its first video. Pictures open full screen; use the arrow keys or swipe to page through them. JPG, PNG, WebP, GIF and BMP are supported.
+- **No seasons or episode numbers.** Videos are listed by name in file-name order (`clip 2` comes before `clip 10`). **Play** on a folder plays its videos, then each subfolder's in turn.
 - Hidden from kids profiles. For playback, Lumenflix still remembers each video's length and where you stopped.
 
 ## 2. Install on your UGREEN NAS

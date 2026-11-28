@@ -9,6 +9,7 @@ const { spawn } = require('child_process');
 const VIDEO = new Set(['.mp4', '.m4v', '.mkv', '.webm', '.mov', '.avi', '.ts', '.m2ts', '.wmv', '.mpg', '.mpeg', '.flv']);
 const IMAGE = ['.jpg', '.jpeg', '.png', '.webp'];
 const SUBS = new Set(['.srt', '.vtt']);
+const PICS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp']);
 const JUNK = /(^|[ ._\-\[(])(2160p|1080p|720p|480p|4k|uhd|hdr10?|dv|bluray|blu-ray|brrip|bdrip|web-?dl|webrip|web|hdtv|dvdrip|x264|x265|h\.?264|h\.?265|hevc|aac|ac3|dts|ddp?5\.1|atmos|remux|proper|repack|extended|unrated|imax)([ ._\-\])]|$).*/i;
 
 const id = (s) => crypto.createHash('sha1').update(s).digest('hex').slice(0, 12);
@@ -63,14 +64,14 @@ function subsFor(dir, base, files) {
   return out;
 }
 
-function walk(dir, depth = 0, out = []) {
-  if (depth > 6) return out;
+function walk(dir, depth = 0, out = [], exts = VIDEO) {
+  if (depth > 8) return out;
   let ents; try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return out; }
   for (const e of ents) {
     if (e.name.startsWith('.') || e.name.startsWith('@') || e.name === '#recycle') continue; // skip NAS system folders
     const p = path.join(dir, e.name);
-    if (e.isDirectory()) walk(p, depth + 1, out);
-    else if (VIDEO.has(path.extname(e.name).toLowerCase())) out.push(p);
+    if (e.isDirectory()) walk(p, depth + 1, out, exts);
+    else if (exts.has(path.extname(e.name).toLowerCase())) out.push(p);
   }
   return out;
 }
@@ -80,6 +81,8 @@ class Library {
   constructor(store, libs, log) {
     this.store = store; this.libs = libs; this.log = log;
     this.items = new Map();   // id -> item (movie, show, episode, video)
+    this.nodes = new Map();   // private libraries: folder id -> folder (subfolders, videos, pictures)
+    this.pics = new Map();    // private libraries: picture id -> picture
     this.scanning = false; this.lastScan = 0;
     this.probeQ = []; this.thumbQ = []; this.busy = { probe: false, thumb: false };
     this.hasFfmpeg = false;
@@ -112,7 +115,7 @@ class Library {
         const dir = path.dirname(file), base = path.parse(file).name;
         const fileInfo = { path: file, size: st.size, mtime: st.mtimeMs, ext: path.extname(file).slice(1).toLowerCase(), key };
         if (lib.type === 'private' && !rel.includes(path.sep)) continue; // private libraries: folders only, loose files ignored
-        if (isExtra(rel)) {
+        if (lib.type !== 'private' && isExtra(rel)) {
           // attach trailers to their movie later
           if (/trailer/i.test(rel)) (this._trailers ??= []).push({ dir: /trailers?$/i.test(dir) ? path.dirname(dir) : dir, file });
           continue;
@@ -143,13 +146,58 @@ class Library {
       it.seasons = [...new Set(eps.map((e) => e.season))];
       it.year ??= eps.map((e) => e.year).find(Boolean) || null;
     }
-    this.items = items;
+    const nodes = new Map(), pics = new Map();
+    for (const lib of this.libs) if (lib.type === 'private' && fs.existsSync(lib.path)) this.buildFolders(items, lib, nodes, pics);
+    this.items = items; this.nodes = nodes; this.pics = pics;
     this.store.save('firstSeen');
     this.scanning = false; this.lastScan = Date.now();
     this.log(`scan done: ${this.all('movie').length} movies, ${this.all('show').length} shows, ${this.all('episode').length} episodes, ${this.all('video').length} home videos in ${Date.now() - t0}ms`);
     this.applyProbes();
     this.queueWork();
     this.onScan?.();
+  }
+
+  // Private libraries: every folder (and subfolder) is browsable, holding its own subfolders, videos and pictures.
+  buildFolders(items, lib, nodes, pics) {
+    const coll = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+    const shows = [...items.values()].filter((i) => i.type === 'show' && i.private && i.lib === lib.name);
+    const byDir = new Map(shows.map((s) => [s.dir, s]));
+    const byPath = new Map();
+    const node = (show, dir) => {
+      if (byPath.has(dir)) return byPath.get(dir);
+      const rel = path.relative(lib.path, dir);
+      const n = { id: id(lib.name + ':folder:' + rel), showId: show.id, name: dir === show.dir ? show.title : path.basename(dir), dir, videos: [], pictures: [], folders: [], parent: null };
+      byPath.set(dir, n); nodes.set(n.id, n);
+      if (dir !== show.dir) { const p = node(show, path.dirname(dir)); n.parent = p.id; p.folders.push(n); }
+      return n;
+    };
+    for (const s of shows) {
+      s.root = node(s, s.dir).id;
+      for (const eid of s.episodeIds) { const e = items.get(eid); const n = node(s, path.dirname(e.file.path)); n.videos.push(e.id); e.folderId = n.id; e.folderPath = path.relative(s.dir, path.dirname(e.file.path)).split(path.sep).filter(Boolean).join(' / '); }
+    }
+    for (const p of walk(lib.path, 0, [], PICS)) {
+      const rel = path.relative(lib.path, p); if (!rel.includes(path.sep)) continue; // loose pictures at the top are ignored
+      const s = byDir.get(path.join(lib.path, rel.split(path.sep)[0])); if (!s) continue;
+      const n = node(s, path.dirname(p));
+      const pic = { id: id(lib.name + ':pic:' + rel), path: p, name: path.parse(p).name, showId: s.id, folderId: n.id, mtime: 0 };
+      try { pic.mtime = fs.statSync(p).mtimeMs; } catch {}
+      pics.set(pic.id, pic); n.pictures.push(pic.id);
+    }
+    const order = [];
+    const walkNode = (n) => {
+      n.folders.sort((a, b) => coll.compare(a.name, b.name));
+      n.videos.sort((a, b) => coll.compare(path.basename(items.get(a).file.path), path.basename(items.get(b).file.path)));
+      n.pictures.sort((a, b) => coll.compare(pics.get(a).name, pics.get(b).name));
+      const named = n.pictures.find((pid) => /^(cover|folder|poster|thumb|front)$/i.test(pics.get(pid).name));
+      n.cover = named || n.pictures[0] || null;
+      order.push(...n.videos);
+      n.folders.forEach(walkNode);
+    };
+    for (const s of shows) {
+      order.length = 0; walkNode(nodes.get(s.root));
+      s.episodeIds = [...order];
+      s.episodeIds.forEach((eid, i) => { const e = items.get(eid); e.season = 1; e.episode = i + 1; });
+    }
   }
 
   addMovie(items, lib, rel, file, base, dir, fileInfo, subs, added, ls) {
@@ -194,7 +242,7 @@ class Library {
     const nfo = readNfo(path.join(dir, base + '.nfo')) || {};
     let epTitle = m ? cleanName(base.slice(base.indexOf(m[0]) + m[0].length).replace(/^[\s._-]+/, '')) : '';
     if (!epTitle || epTitle.toLowerCase() === show.title.toLowerCase()) epTitle = '';
-    if (show.private) { const sub = parts.slice(1, -1).join(' / '); epTitle = (sub ? sub + ' / ' : '') + (cleanName(base) || base); } // plain videos: use the file name (and subfolder)
+    if (show.private) epTitle = cleanName(base) || base; // plain videos: use the file name
     const ep = {
       id: id(fileInfo.key), type: 'episode', lib: lib.name, showId, season: nfo.season ?? season, episode: nfo.episode ?? episode,
       title: nfo.title || epTitle || `Episode ${episode}`, plot: nfo.plot || '', runtime: nfo.runtime || null,

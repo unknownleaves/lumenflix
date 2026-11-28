@@ -64,11 +64,12 @@ class Catalog {
     }
     if (item.type === 'video') o.album = item.album;
     if (item.type === 'show') { o.seasonCount = item.seasons.length; o.episodeCount = item.episodeIds.length; }
-    if (item.private) { o.private = true; o.poster = null; o.backdrop = null; o.tag = ''; if (this.lib.hasFfmpeg) o.thumb = `/img/${item.id}/thumb`; }
+    if (item.private) { o.private = true; o.poster = null; o.backdrop = null; o.tag = ''; if (this.lib.hasFfmpeg) o.thumb = `/img/${item.id}/thumb`; if (item.type === 'episode') { o.folderId = item.folderId; o.folderPath = item.folderPath || ''; } }
     if (u && item.file) { const p = u.progress[item.id]; if (p) o.progress = { pos: p.pos, dur: p.dur, done: !!p.done }; }
     if (full) {
       o.plot = item.plot; o.cast = item.cast || []; o.tagline = item.tagline || ''; o.hasTrailer = !!item.trailer;
       if (item.file) Object.assign(o, this.media(item));
+      if (item.type === 'show' && item.private && item.root) o.folder = this.folderView(item.root, profile);
       if (item.type === 'show') {
         o.episodes = this.episodesOf(item).map((e) => this.pub(e, profile, top, false)).map((e, i) => Object.assign(e, { plot: this.episodesOf(item)[i].plot }));
         o.next = this.nextUp(item, profile);
@@ -186,6 +187,22 @@ class Catalog {
 
   // Libraries with their own names (e.g. "Anime", "Mystery") get their own section and stay out of the Movies/Shows tabs.
   isOwnSection(i) { return !BUILTIN.has(String(i.lib || '').toLowerCase()); }
+  // One folder in a private library: breadcrumbs, its subfolders, videos and pictures.
+  folderView(fid, profile) {
+    const n = this.lib.nodes.get(fid); if (!n) return null;
+    const count = (f) => { let v = f.videos.length, p = f.pictures.length; for (const c of f.folders) { const x = count(c); v += x.v; p += x.p; } return { v, p }; };
+    const first = (f) => f.videos[0] || f.folders.map(first).find(Boolean) || null;
+    const crumbs = []; for (let c = n; c; c = c.parent ? this.lib.nodes.get(c.parent) : null) crumbs.unshift({ id: c.id, name: c.name, root: !c.parent });
+    const top = this.top10();
+    const c = count(n);
+    return {
+      id: n.id, name: n.name, showId: n.showId, lib: this.lib.get(n.showId)?.lib || '', crumbs, videoCount: c.v, pictureCount: c.p, firstVideo: first(n),
+      thumb: `/img/${n.id}/thumb`,
+      folders: n.folders.map((f) => { const k = count(f); return { id: f.id, name: f.name, thumb: `/img/${f.id}/thumb`, videoCount: k.v, pictureCount: k.p }; }),
+      videos: n.videos.map((v) => this.pub(this.lib.get(v), profile, top)),
+      pictures: n.pictures.map((pid) => { const p = this.lib.pics.get(pid); return { id: pid, name: p.name, thumb: `/img/${pid}/thumb`, full: `/pic/${pid}` }; })
+    };
+  }
   // A library's own dashboard (its tab's home page): only that library's content.
   libHome(profile, libName) {
     const top = this.top10(), u = this.store.user(profile.id);

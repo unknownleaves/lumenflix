@@ -67,7 +67,8 @@ const fmtSize = (b) => !b ? '' : b > 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.r
 const ago = (t) => { const d = (Date.now() - t) / 86400000; return d < 1 ? 'today' : d < 2 ? 'yesterday' : d < 7 ? `${Math.floor(d)} days ago` : new Date(t).toLocaleDateString(); };
 const kindLabel = (i) => ({ movie: 'MOVIE', show: 'SERIES', video: 'HOME VIDEO', episode: 'EPISODE' }[i.type] || '');
 const epCode = (i) => `S${i.season} · E${i.episode}`;
-const epName = (i) => i.private ? `${i.showTitle} · ${i.title}` : `${i.showTitle} · ${epCode(i)} · ${i.title}`;
+const where = (i) => i.showTitle + (i.folderPath ? ' › ' + i.folderPath : '');
+const epName = (i) => i.private ? `${where(i)} · ${i.title}` : `${i.showTitle} · ${epCode(i)} · ${i.title}`;
 const vidLabel = (v) => !v ? '' : (v.h >= 2000 ? '4K' : v.h >= 1000 ? '1080p' : v.h >= 700 ? '720p' : v.h ? v.h + 'p' : '') + (v.hdr ? ' HDR' : '');
 let toastT; function toast(msg) { let t = $('.toast'); if (!t) { t = document.createElement('div'); t.className = 'toast'; t.setAttribute('role', 'status'); document.body.append(t); } t.textContent = msg; clearTimeout(toastT); toastT = setTimeout(() => t.remove(), 3200); }
 const imgTag = (src, alt = '') => src ? `<img src="${esc(src)}" alt="${esc(alt)}" loading="lazy" decoding="async" onerror="this.remove()">` : '';
@@ -101,7 +102,7 @@ function wideCard(i, opts = {}) {
   const [bg, fg] = pal(i.showId || i.id);
   const p = i.progress; const pct = p && p.dur && !p.done ? Math.min(100, 100 * p.pos / p.dur) : 0;
   const name = i.type === 'episode' ? i.showTitle : i.title;
-  const sub = i.type === 'episode' ? (i.private ? `${i.showTitle} · ${i.title}` : `${epCode(i)} · ${i.title}`) : i.type === 'video' ? i.album : i.type === 'show' ? `${i.episodeCount} video${i.episodeCount === 1 ? '' : 's'}` : i.year;
+  const sub = i.type === 'episode' ? (i.private ? `${where(i)} · ${i.title}` : `${epCode(i)} · ${i.title}`) : i.type === 'video' ? i.album : i.type === 'show' ? `${i.episodeCount} video${i.episodeCount === 1 ? '' : 's'}` : i.year;
   const left = p && p.dur && !p.done ? `${Math.max(1, Math.round((p.dur - p.pos) / 60))}m left` : fmtRun(i.runtime);
   const href = opts.href || (i.type === 'show' ? `/title/${i.id}` : `/watch/${i.id}`);
   return `<a class="wide" href="${href}" aria-label="${esc(name)} ${esc(sub || '')}">
@@ -317,7 +318,7 @@ on(/^\/title\/(\w+)$/, async (m, q) => {
         </div></div></div></section>
     <div class="wrap"><div class="tcols"><div class="main">
       ${it.plot ? `<p style="margin:0;font-size:18px;line-height:1.6;color:var(--soft);max-width:780px">${esc(it.plot)}</p>` : ''}
-      ${it.type === 'show' ? `<section class="stack"><div class="row-h"><h2 style="font-size:24px">${it.private ? 'Videos' : 'Episodes'}</h2><span class="spacer"></span>${seasons.length > 1 && !it.private ? `<select class="input" id="season" aria-label="Season">${seasons.map((s) => `<option value="${s}" ${s === curSeason ? 'selected' : ''}>${s === 0 ? 'Specials' : 'Season ' + s}</option>`).join('')}</select>` : ''}</div>
+      ${it.private && it.folder ? folderBody(it.folder) : it.type === 'show' ? `<section class="stack"><div class="row-h"><h2 style="font-size:24px">${it.private ? 'Videos' : 'Episodes'}</h2><span class="spacer"></span>${seasons.length > 1 && !it.private ? `<select class="input" id="season" aria-label="Season">${seasons.map((s) => `<option value="${s}" ${s === curSeason ? 'selected' : ''}>${s === 0 ? 'Specials' : 'Season ' + s}</option>`).join('')}</select>` : ''}</div>
         <div class="eps">${it.episodes.filter((e) => it.private || e.season === curSeason).map((e) => { const p = e.progress; const pct = p && p.dur ? (p.done ? 100 : 100 * p.pos / p.dur) : 0; return `<a class="ep" href="/watch/${e.id}${p && !p.done && p.pos > 30 ? '?t=' + Math.floor(p.pos) : ''}">
           <div class="thumb" style="--c:${bg};--f:${fg}"><span class="ph-title" style="font-size:16px">${it.private ? '' : 'E' + e.episode}</span>${imgTag(e.thumb)}${pct ? `<div class="bar"><i style="width:${pct}%"></i></div>` : ''}</div>
           <div class="t"><b>${it.private ? '' : e.episode + '. '}${esc(e.title)}</b><span class="muted" style="font-size:13px">${esc(fmtRun(e.runtime))}${p?.done ? ' · Watched' : ''}</span>${e.plot ? `<p>${esc(e.plot)}</p>` : ''}</div></a>`; }).join('')}</div></section>` : ''}
@@ -337,8 +338,49 @@ on(/^\/title\/(\w+)$/, async (m, q) => {
   $$('[data-rate]').forEach((b) => b.onclick = async () => { const r = await post('/api/rate/' + it.id, { r: +b.dataset.rate }); $$('[data-rate]').forEach((x) => { const onx = +x.dataset.rate === r.myRating; x.setAttribute('aria-pressed', onx); x.style.cssText = onx ? 'background:var(--accent);color:var(--on-accent);border-color:var(--accent)' : ''; }); toast(r.myRating === 2 ? 'Loved it — we’ll find more like this' : r.myRating ? 'Thanks, noted' : 'Rating removed'); });
   $('#watched').onclick = async () => { await post('/api/watched/' + it.id, { watched: true }); toast('Marked as watched'); route(); };
   $('#refreshinfo')?.addEventListener('click', async () => { await post('/api/refresh/' + it.id); toast('Looking it up again…'); setTimeout(route, 4000); });
+  bindFolder(it.folder);
   $('#season')?.addEventListener('change', (e) => go(`/title/${it.id}?s=${e.target.value}`, true));
   $('#trailer')?.addEventListener('click', () => { dialog(`<video src="/trailer/${it.id}" controls autoplay style="width:100%;border-radius:10px;background:#000"></video><div class="row-h" style="justify-content:flex-end"><button class="btn" data-close>Close</button></div>`); });
+});
+
+// ---------- private folders (Mystery-style sections) ----------
+const counts = (f) => [f.videoCount ? `${f.videoCount} video${f.videoCount === 1 ? '' : 's'}` : '', f.pictureCount ? `${f.pictureCount} picture${f.pictureCount === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ') || 'Empty';
+function folderBody(f) {
+  const [bg, fg] = pal(f.showId);
+  return `${f.folders.length ? `<section class="stack"><h2 style="font-size:24px">Folders</h2><div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(240px,1fr))">${f.folders.map((c) => `<a class="wide" href="/folder/${c.id}" aria-label="Open folder ${esc(c.name)}">
+      <div class="thumb" style="--c:${bg};--f:${fg}"><span class="ph-title" style="font-size:18px">${esc(c.name)}</span>${imgTag(c.thumb)}</div>
+      <div class="line"><span>${esc(c.name)}</span><span class="muted">${esc(counts(c))}</span></div></a>`).join('')}</div></section>` : ''}
+    ${f.videos.length ? `<section class="stack"><h2 style="font-size:24px">Videos</h2><div class="eps">${f.videos.map((e) => { const p = e.progress; const pct = p && p.dur ? (p.done ? 100 : 100 * p.pos / p.dur) : 0; return `<a class="ep" href="/watch/${e.id}${p && !p.done && p.pos > 30 ? '?t=' + Math.floor(p.pos) : ''}">
+      <div class="thumb" style="--c:${bg};--f:${fg}">${imgTag(e.thumb)}${pct ? `<div class="bar"><i style="width:${pct}%"></i></div>` : ''}</div>
+      <div class="t"><b>${esc(e.title)}</b><span class="muted" style="font-size:13px">${esc(fmtRun(e.runtime))}${p?.done ? ' · Watched' : ''}</span></div></a>`; }).join('')}</div></section>` : ''}
+    ${f.pictures.length ? `<section class="stack"><h2 style="font-size:24px">Pictures</h2><div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px">${f.pictures.map((p, n) => `<button class="pic" data-pic="${n}" aria-label="View picture ${esc(p.name)}" style="aspect-ratio:1;border:none;padding:0;border-radius:10px;overflow:hidden;background:${bg};cursor:pointer;position:relative">${imgTag(p.thumb, p.name).replace('<img ', '<img style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover" ')}</button>`).join('')}</div></section>` : ''}
+    ${!f.folders.length && !f.videos.length && !f.pictures.length ? `<div class="empty">This folder is empty.</div>` : ''}`;
+}
+function bindFolder(f) { if (!f) return; $$('[data-pic]').forEach((b) => b.onclick = () => viewPictures(f.pictures, +b.dataset.pic)); }
+function viewPictures(list, i) {
+  const d = document.createElement('div'); d.className = 'dialog'; d.style.cssText = 'background:rgba(0,0,0,.94);flex-direction:column;gap:14px';
+  const prev = document.activeElement;
+  const draw = () => { const p = list[i]; d.innerHTML = `<div class="row-h" style="width:100%;max-width:1400px;justify-content:space-between;color:#fff"><span>${esc(p.name)} <span class="muted">${i + 1} of ${list.length}</span></span><button class="iconbtn" data-x aria-label="Close" style="color:#fff">${I.plus(22).replace('<svg', '<svg style="transform:rotate(45deg)"')}</button></div>
+    <div class="row-h" style="flex:1;width:100%;max-width:1400px;flex-wrap:nowrap;min-height:0"><button class="iconbtn" data-p aria-label="Previous picture" style="color:#fff" ${i ? '' : 'disabled'}>${I.back(22)}</button>
+    <img src="${esc(p.full)}" alt="${esc(p.name)}" style="flex:1;min-width:0;max-height:82vh;object-fit:contain">
+    <button class="iconbtn" data-n aria-label="Next picture" style="color:#fff;transform:scaleX(-1)" ${i < list.length - 1 ? '' : 'disabled'}>${I.back(22)}</button></div>`; $('[data-x]', d).focus(); };
+  const close = () => { d.remove(); document.removeEventListener('keydown', key, true); prev?.focus?.(); };
+  const move = (k) => { const j = i + k; if (j >= 0 && j < list.length) { i = j; draw(); } };
+  const key = (e) => { if (e.key === 'Escape' || e.key === 'Backspace') { e.preventDefault(); e.stopPropagation(); close(); } else if (e.key === 'ArrowLeft') { e.preventDefault(); e.stopPropagation(); move(-1); } else if (e.key === 'ArrowRight') { e.preventDefault(); e.stopPropagation(); move(1); } };
+  d.addEventListener('click', (e) => { if (e.target.closest('[data-x]') || e.target === d) close(); else if (e.target.closest('[data-p]')) move(-1); else if (e.target.closest('[data-n]')) move(1); });
+  let sx = null; d.addEventListener('touchstart', (e) => { sx = e.touches[0].clientX; }, { passive: true }); d.addEventListener('touchend', (e) => { if (sx == null) return; const dx = e.changedTouches[0].clientX - sx; if (Math.abs(dx) > 50) move(dx < 0 ? 1 : -1); sx = null; });
+  document.addEventListener('keydown', key, true); document.body.append(d); draw();
+}
+on(/^\/folder\/(\w+)$/, async (m) => {
+  render(loading(), '');
+  const f = await api('/api/folder/' + m[1]);
+  const lib = (S.server.libraries || []).find((l) => l.name === f.lib);
+  const crumbs = [lib ? `<a href="${libHref(lib)}">${esc(lib.name)}</a>` : '', ...f.crumbs.map((c, n) => n === f.crumbs.length - 1 ? `<span aria-current="page" style="color:var(--text)">${esc(c.name)}</span>` : `<a href="${c.root ? '/title/' + f.showId : '/folder/' + c.id}">${esc(c.name)}</a>`)].filter(Boolean).join('<span aria-hidden="true">›</span>');
+  render(`<div class="wrap"><nav aria-label="Folder path" class="meta" style="font-size:15px">${crumbs}</nav>
+    <div class="row-h" style="gap:20px"><h1 style="font-size:clamp(32px,4vw,52px);letter-spacing:-1px">${esc(f.name)}</h1><span class="muted">${esc(counts(f))}</span><span class="spacer"></span>
+      ${f.firstVideo ? `<a class="btn primary" href="/watch/${f.firstVideo}">${I.play()}Play</a>` : ''}</div>
+    ${folderBody(f)}</div>`, lib ? libHref(lib) : '', f.name);
+  bindFolder(f);
 });
 
 // ---------- player ----------
@@ -456,7 +498,7 @@ function mountPlayer(it, startT) {
   $('#pmute').onclick = () => { v.muted = !v.muted; $('#pmute').innerHTML = v.muted ? I.mute(26) : I.vol(26); };
   $('#skip').onclick = () => seekTo(it.intro.introEnd);
   $('#pnext') && ($('#pnext').onclick = playNext);
-  $('#peps') && ($('#peps').onclick = () => { report(true); go('/title/' + it.showId + (it.private ? '' : '?s=' + it.season)); });
+  $('#peps') && ($('#peps').onclick = () => { report(true); go(it.private && it.folderId ? '/folder/' + it.folderId : '/title/' + it.showId + '?s=' + it.season); });
   $('#pfull').onclick = () => document.fullscreenElement ? document.exitFullscreen() : pl.requestFullscreen?.().catch(() => {});
   $('#ppip') && ($('#ppip').onclick = () => document.pictureInPictureElement ? document.exitPictureInPicture() : v.requestPictureInPicture().catch(() => toast('Picture in picture isn’t available')));
   $('#pcast') && ($('#pcast').onclick = () => { if (v.remote) v.remote.prompt().catch((e) => toast(e.name === 'NotSupportedError' ? 'No cast devices found on your network' : 'Casting was cancelled')); else v.webkitShowPlaybackTargetPicker(); });

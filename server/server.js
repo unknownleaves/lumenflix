@@ -202,6 +202,14 @@ route('GET', '/api/home', (req, res, { profile }) => {
   h.notices = store.get('requests').filter((r) => r.status === 'arrived' && u.reminders.includes(r.id)).map((r) => ({ id: r.id, title: r.title, itemId: r.itemId }));
   json(res, h);
 });
+route('GET', '/api/folder/:id', (req, res, { profile, params }) => {
+  const n = lib.nodes.get(params.id); if (!n || !privateOk(profile, n)) return fail(res, 404, 'Not found');
+  json(res, cat.folderView(n.id, profile));
+});
+route('GET', '/pic/:id', (req, res, { profile, params }) => {
+  const p = lib.pics.get(params.id); if (!p || !privateOk(profile, p)) return fail(res, 404, 'Not found');
+  serveFile(req, res, p.path, null, { cache: 'private, no-store' });
+});
 route('GET', '/api/libhome', (req, res, { profile, q }) => json(res, cat.libHome(profile, q.get('lib'))));
 route('GET', '/api/browse', (req, res, { profile, q }) => json(res, cat.browse(profile, q.get('type'), q.get('genre'), q.get('sort'), q.get('lib'))));
 route('GET', '/api/item/:id', (req, res, { profile, params }) => {
@@ -354,31 +362,46 @@ route('GET', '/api/live', async (req, res, { profile }) => json(res, profile.kid
 const canPlay = (profile, it) => it && cat.canSee(it.type === 'episode' ? lib.get(it.showId) || it : it, profile);
 // Private libraries: thumbnails are cut from the video when asked for and kept only in memory, never written to disk.
 const memThumbs = new Map(); let memBusy = 0; const memWait = [];
+// What a thumbnail is cut from: a picture (folders with pictures, or a picture itself) or a frame of a video.
+function thumbSource(x) {
+  if (x.path && x.folderId) return { image: x.path, key: 'pic:' + x.path + ':' + x.mtime };          // a picture
+  if (x.dir && x.videos) {                                                                        // a folder
+    if (x.cover && x.parent) { const p = lib.pics.get(x.cover); if (p) return { image: p.path, key: 'pic:' + p.path + ':' + p.mtime }; }
+    const firstVid = (f) => f.videos[0] || f.folders.map(firstVid).find(Boolean);
+    const v = lib.get(firstVid(x)); if (v) return thumbSource(v);
+    const anyPic = (f) => f.pictures[0] || f.folders.map(anyPic).find(Boolean);
+    const p = lib.pics.get(anyPic(x)); return p ? thumbSource(p) : null;
+  }
+  const src = x.type === 'show' ? lib.get(x.episodeIds[0]) : x;
+  return src?.file ? { video: src.file.path, dur: src.probe?.dur || 0, key: src.file.key + ':' + src.file.mtime } : null;
+}
 async function memThumb(it) {
-  const src = it.type === 'show' ? lib.get(it.episodeIds[0]) : it;
-  if (!src?.file || !lib.hasFfmpeg) return null;
-  const key = src.file.key + ':' + src.file.mtime;
+  const src = thumbSource(it);
+  if (!src || !lib.hasFfmpeg) return null;
+  const key = src.key;
   if (memThumbs.has(key)) { const b = memThumbs.get(key); memThumbs.delete(key); memThumbs.set(key, b); return b; }
   if (memBusy >= 2) await new Promise((r) => memWait.push(r));
   memBusy++;
   try {
-    const dur = src.probe?.dur || 0;
+    const dur = src.dur || 0;
     const grab = (t) => new Promise((resolve) => {
-      const p = spawn('nice', ['-n', '15', 'ffmpeg', '-v', 'quiet', '-ss', String(t), '-i', src.file.path, '-frames:v', '1', '-vf', 'scale=480:-2', '-q:v', '5', '-f', 'image2', '-c:v', 'mjpeg', 'pipe:1'], { stdio: ['ignore', 'pipe', 'ignore'] });
+      const input = src.image ? ['-i', src.image] : ['-ss', String(t), '-i', src.video];
+      const p = spawn('nice', ['-n', '15', 'ffmpeg', '-v', 'quiet', ...input, '-frames:v', '1', '-vf', "scale='min(480,iw)':-2", '-q:v', '5', '-f', 'image2', '-c:v', 'mjpeg', 'pipe:1'], { stdio: ['ignore', 'pipe', 'ignore'] });
       const chunks = []; p.stdout.on('data', (d) => chunks.push(d));
       const timer = setTimeout(() => p.kill('SIGKILL'), 20000);
       p.on('error', () => { clearTimeout(timer); resolve(null); });
       p.on('close', () => { clearTimeout(timer); const b = Buffer.concat(chunks); resolve(b.length > 500 ? b : null); });
     });
-    const buf = (await grab(dur ? Math.floor(dur * 0.15) : 60)) || (await grab(3));
+    const buf = src.image ? await grab(0) : (await grab(dur ? Math.floor(dur * 0.15) : 60)) || (await grab(3));
     if (buf) { memThumbs.set(key, buf); while (memThumbs.size > 300) memThumbs.delete(memThumbs.keys().next().value); }
     return buf;
   } finally { memBusy--; memWait.shift()?.(); }
 }
+const privateOk = (profile, x) => { const show = lib.get(x.showId || (x.type === 'show' ? x.id : null)); return show ? cat.canSee(show, profile) : canPlay(profile, x); };
 route('GET', '/img/:id/:kind', async (req, res, { profile, params }) => {
-  const it = lib.get(params.id); if (!it) return fail(res, 404, 'Not found');
-  if (it.private) {
-    if (!canPlay(profile, it.type === 'show' ? lib.get(it.episodeIds[0]) : it)) return fail(res, 404, 'Not found');
+  const it = lib.get(params.id) || lib.nodes.get(params.id) || lib.pics.get(params.id); if (!it) return fail(res, 404, 'Not found');
+  if (it.private || lib.nodes.has(params.id) || lib.pics.has(params.id)) {
+    if (!privateOk(profile, it)) return fail(res, 404, 'Not found');
     const buf = await memThumb(it);
     return buf ? send(res, 200, buf, 'image/jpeg', { 'Cache-Control': 'private, no-store' }) : fail(res, 404, 'No image');
   }
