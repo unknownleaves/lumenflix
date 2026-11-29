@@ -31,6 +31,7 @@ const I = {
   check: (s) => sv('<path d="M5 12l5 5 9-10"/>', s),
   gear: (s) => sv('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/>', s),
   home: (s) => sv('<path d="M3 11l9-7 9 7v9H3z"/>', s),
+  menu: (s) => sv('<path d="M4 6h16M4 12h16M4 18h16"/>', s),
   clips: (s) => sv('<rect x="6" y="3" width="12" height="18" rx="2"/><path d="M11 9v6l4-3z"/>', s),
   fire: (s) => sv('<path d="M12 3c1 4 5 5 5 10a5 5 0 01-10 0c0-3 2-4 2-6 2 1 3 3 3 3s1-3 0-7z"/>', s),
   user: (s) => sv('<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0116 0"/>', s),
@@ -185,15 +186,44 @@ function navItems() {
   return [...base.slice(0, at), ...extra, ...base.slice(at)];
 }
 const NAV = [['/', 'Home'], ['/shows', 'Shows'], ['/movies', 'Movies'], ['/home-videos', 'Home Videos'], ['/new', 'New & Hot'], ['/my', 'My Lumenflix']];
+// Phone menu (☰): every tab from the desktop bar, plus the places the bottom bar has no room for
+function drawer(active) {
+  const me = S.me; const ic = { '/': I.home, '/shows': I.eps, '/movies': I.clips, '/home-videos': I.clips, '/new': I.fire, '/my': I.user };
+  const libIcon = (h) => { const l = (S.server.libraries || []).find((x) => libHref(x) === h); return l ? { private: I.lock, tv: I.eps, home: I.clips, movies: I.clips }[l.type] : null; };
+  const link = ([h, t], icon) => `<a href="${h}" class="${active === h ? 'on' : ''}" ${active === h ? 'aria-current="page"' : ''}>${(icon || ic[h] || libIcon(h) || I.eps)(22)}<span>${esc(t)}</span></a>`;
+  return `<div class="drawer" id="drawer" hidden><div class="drawer-bg" data-menuclose></div>
+    <nav class="drawer-panel" aria-label="Menu">
+      <div class="drawer-top"><a class="logo" href="/">${I.logo()}lumenflix</a><button class="iconbtn" data-menuclose aria-label="Close menu">${I.plus(22).replace('<svg', '<svg style="transform:rotate(45deg)"')}</button></div>
+      <a class="drawer-me" href="/profiles"><span class="avatar" style="background:${esc(me?.color)}">${esc((me?.name || '?')[0])}</span><span><b>${esc(me?.name || '')}</b><span class="muted">Switch profile</span></span></a>
+      <div class="drawer-list">${navItems().map((x) => link(x)).join('')}</div>
+      <div class="drawer-list drawer-more">${[['/clips', 'Clips', I.clips], ['/search', 'Search', I.search], ['/downloads', 'Downloads', I.down], ['/settings', 'Settings', I.gear]].map(([h, t, icon]) => link([h, t], icon)).join('')}</div>
+    </nav></div>`;
+}
+function setMenu(open) {
+  const d = $('#drawer'), b = $('[data-menu]'); if (!d) return;
+  d.hidden = !open; b?.setAttribute('aria-expanded', String(open));
+  document.documentElement.style.overflow = open ? 'hidden' : '';
+  if (open) ($('.drawer-list a.on', d) || $('.drawer-list a', d))?.focus(); else b?.focus();
+}
+document.addEventListener('click', (e) => {
+  if (e.target.closest('[data-menu]')) { e.preventDefault(); return setMenu($('#drawer')?.hidden); }
+  if (e.target.closest('[data-menuclose]')) { e.preventDefault(); return setMenu(false); }
+  if (e.target.closest('.drawer a[href]')) { document.documentElement.style.overflow = ''; }   // the page changes; the menu goes with it
+});
+document.addEventListener('keydown', (e) => {
+  const d = $('#drawer'); if (!d || d.hidden) return;
+  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setMenu(false); return; }
+  if (e.key === 'Tab') { const f = $$('a,button', d); const i = f.indexOf(document.activeElement); if (e.shiftKey && i <= 0) { e.preventDefault(); f[f.length - 1].focus(); } else if (!e.shiftKey && i === f.length - 1) { e.preventDefault(); f[0].focus(); } }
+}, true);
 function shell(html, active) {
   const me = S.me;
-  return `<header class="top"><a class="logo" href="/">${I.logo()}lumenflix</a>
+  return `<header class="top"><button class="iconbtn menubtn" data-menu aria-label="Menu" aria-expanded="false" aria-controls="drawer">${I.menu(22)}</button><a class="logo" href="/">${I.logo()}lumenflix</a>
     <nav class="nav" aria-label="Main">${navItems().map(([h, t]) => `<a href="${h}" class="${active === h ? 'on' : ''}">${esc(t)}</a>`).join('')}</nav>
     <span class="spacer"></span>
     <a class="iconbtn" href="/search" aria-label="Search">${I.search(20)}</a>
     <a class="iconbtn hide-sm" href="/settings" aria-label="Settings">${I.gear(20)}</a>
     <a class="avatar" href="/profiles" aria-label="Switch profile, now ${esc(me?.name)}" style="background:${esc(me?.color)}">${esc((me?.name || '?')[0])}</a>
-  </header><main>${html}</main>
+  </header>${drawer(active)}<main>${html}</main>
   <nav class="tabs" aria-label="Main">${[['/', 'Home', I.home], ['/clips', 'Clips', I.clips], ['/new', 'New & Hot', I.fire], ['/search', 'Search', I.search], ['/my', 'My Lumenflix', I.user]].map(([h, t, ic]) => `<a href="${h}" class="${active === h ? 'on' : ''}">${ic(22)}${esc(t)}</a>`).join('')}</nav>`;
 }
 function render(html, active, title) { cleanup(); app.innerHTML = shell(html, active); document.title = title ? `${title} · Lumenflix` : 'Lumenflix'; window.scrollTo(0, 0); }

@@ -264,3 +264,23 @@ dl.info dt{color:var(--muted)}dl.info dd{margin:0;overflow-wrap:anywhere}
 .lite .rowarrow{background:rgba(12,12,14,.85)}
 @media (hover:none) and (pointer:coarse){.rowarrow{display:none}}
 @media (max-width:760px){.rowarrow{width:40px;bottom:30px}}
+
+/* phone menu (☰) */
+.menubtn{display:none;border:none}
+.drawer{position:fixed;inset:0;z-index:60}
+.drawer-bg{position:absolute;inset:0;background:rgba(0,0,0,.6)}
+.drawer-panel{position:absolute;top:0;bottom:0;left:0;width:min(320px,86vw);background:var(--panel);border-right:1px solid var(--line2);display:flex;flex-direction:column;gap:6px;padding:12px 12px calc(16px + env(safe-area-inset-bottom));overflow-y:auto;animation:drawerIn .18s ease-out}
+@keyframes drawerIn{from{transform:translateX(-100%)}to{transform:none}}
+.drawer-top{display:flex;align-items:center;justify-content:space-between;padding:4px 4px 8px}
+.drawer-me{display:flex;align-items:center;gap:12px;padding:10px;border-radius:12px;background:#1A1A1E}
+.drawer-me>span:last-child{display:flex;flex-direction:column;font-size:15px}.drawer-me .muted{font-size:13px}
+.drawer-list{display:flex;flex-direction:column;padding:6px 0;border-bottom:1px solid var(--line)}
+.drawer-list:last-child{border-bottom:none}
+.drawer-list a{display:flex;align-items:center;gap:14px;min-height:48px;padding:0 12px;border-radius:10px;font-size:16px;color:var(--soft)}
+.drawer-list a:hover,.drawer-list a:focus-visible{background:#1A1A1E;color:var(--text)}
+.drawer-list a.on{background:#1E1E22;color:var(--accent);font-weight:600}
+@media (max-width:760px){
+  .menubtn{display:inline-flex}
+  .top{gap:8px}
+  .top .logo{font-size:20px;margin-right:auto}
+}
