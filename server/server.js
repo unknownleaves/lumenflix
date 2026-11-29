@@ -87,14 +87,8 @@ function srtToVtt(s) {
 }
 
 // ffmpeg conversion, streamed as fragmented MP4. 'remux' copies the picture (cheap), 'full' re-encodes (expensive).
-function convert(req, res, input, { t = 0, audio = 0, full = false, live = false, profile, maxW = 1280, src = null }) {
-  const s = store.get('settings');
-  if (!lib.hasFfmpeg) return fail(res, 501, 'ffmpeg is not installed on the server');
-  if (full && !s.allowFullConvert) return fail(res, 403, 'Full conversion is turned off in Settings');
-  if (!full && !s.allowRemux) return fail(res, 403, 'Audio conversion is turned off in Settings');
-  // One conversion per profile: a new seek replaces the old one.
-  for (const [k, v] of active.convert) if (v.profile === profile?.id) { v.proc.kill('SIGKILL'); active.convert.delete(k); }
-  if (active.convert.size >= Math.max(0, +s.maxConverting)) return fail(res, 429, `The server is already converting ${active.convert.size} video(s). Try again shortly, or raise the limit in Settings.`);
+// ffmpeg settings shared by the stream (Chrome, Firefox, Android) and HLS (Safari, iPhone, iPad) conversions.
+function convertArgs(input, { t = 0, audio = 0, full = false, live = false, maxW = 1280, src = null, hls = false }) {
   const args = ['-hide_banner', '-loglevel', 'error'];
   // Output width: normal videos 1280 (1920 with hardware), VR up to 3840 with hardware or 2560 on the processor.
   const hw = full && lib.hw && !live;
@@ -102,11 +96,29 @@ function convert(req, res, input, { t = 0, audio = 0, full = false, live = false
   const h = src?.w && src?.h ? Math.round(w * src.h / src.w / 2) * 2 : 0;
   if (hw) args.push('-hwaccel', 'vaapi', '-hwaccel_device', lib.hw.dev, '-hwaccel_output_format', 'vaapi');
   if (t > 0) args.push('-ss', String(t));
+  if (hls && !live) args.push('-readrate', '2');   // stay a little ahead of playback instead of converting the whole film at once
   args.push('-protocol_whitelist', live ? 'http,https,tcp,tls,crypto,udp,rtp,rtsp' : 'file', '-i', input, '-map', '0:v:0', '-map', `0:a:${audio}?`, '-sn', '-dn');
   if (hw && h) args.push('-vf', `scale_vaapi=w=${w}:h=${h}:format=nv12`, '-c:v', 'h264_vaapi', '-qp', '23', '-bf', '0');
   else if (full) args.push('-c:v', 'libx264', '-preset', w > 1280 ? 'superfast' : 'veryfast', '-crf', '23', '-vf', `scale='min(${w},iw)':-2`, '-pix_fmt', 'yuv420p');
-  else args.push('-c:v', 'copy');
-  args.push('-c:a', 'aac', '-ac', '2', '-b:a', '160k', '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', 'pipe:1');
+  else { args.push('-c:v', 'copy'); if (src?.codec === 'hevc') args.push('-tag:v', 'hvc1'); }   // Apple devices only play HEVC tagged hvc1
+  args.push('-c:a', 'aac', '-ac', '2', '-b:a', '160k');
+  return args;
+}
+function convertAllowed(res, full, profile) {
+  const s = store.get('settings');
+  if (!lib.hasFfmpeg) { fail(res, 501, 'ffmpeg is not installed on the server'); return false; }
+  if (full && !s.allowFullConvert) { fail(res, 403, 'Full conversion is turned off in Settings'); return false; }
+  if (!full && !s.allowRemux) { fail(res, 403, 'Audio conversion is turned off in Settings'); return false; }
+  // One conversion per profile: a new seek replaces the old one.
+  for (const [k, v] of active.convert) if (v.profile === profile?.id) { v.proc.kill('SIGKILL'); active.convert.delete(k); v.cleanup?.(); }
+  if (active.convert.size >= Math.max(0, +s.maxConverting)) { fail(res, 429, `The server is already converting ${active.convert.size} video(s). Try again shortly, or raise the limit in Settings.`); return false; }
+  return true;
+}
+// Fragmented MP4 piped straight to the browser (Chrome, Edge, Firefox, Android)
+function convert(req, res, input, opts) {
+  const { full = false, live = false, profile } = opts;
+  if (!convertAllowed(res, full, profile)) return;
+  const args = [...convertArgs(input, opts), '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', 'pipe:1'];
   const proc = spawn('nice', ['-n', full ? '10' : '5', 'ffmpeg', ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
   const key = {}; active.convert.set(key, { proc, profile: profile?.id, full, live });
   let err = ''; proc.stderr.on('data', (d) => { if (err.length < 2000) err += d; });
@@ -117,6 +129,30 @@ function convert(req, res, input, { t = 0, audio = 0, full = false, live = false
   proc.on('close', (c) => { active.convert.delete(key); if (c && err) log('ffmpeg:', err.trim().split('\n').pop()); res.end(); });
   proc.on('error', stop);
 }
+// HLS for Safari / iPhone / iPad: Apple's players need a playlist of small files they can fetch in pieces,
+// not one endless stream. Segments go to the data folder, a little ahead of playback, and are deleted when you stop.
+const HLS_DIR = path.join(DATA, 'cache', 'hls');
+const hlsSessions = new Map();   // session id -> { dir, profile, last, key }
+try { fs.rmSync(HLS_DIR, { recursive: true, force: true }); } catch {}
+function startHLS(req, res, input, opts) {
+  const { full = false, live = false, profile } = opts;
+  if (!convertAllowed(res, full, profile)) return;
+  const sid = crypto.randomBytes(9).toString('hex'), dir = path.join(HLS_DIR, sid);
+  fs.mkdirSync(dir, { recursive: true });
+  const args = [...convertArgs(input, { ...opts, hls: true }), '-f', 'hls', '-hls_time', '4', '-hls_list_size', '0', '-hls_playlist_type', live ? 'event' : 'event',
+    '-hls_segment_type', 'fmp4', '-hls_fmp4_init_filename', 'init.mp4', '-hls_segment_filename', path.join(dir, 'seg%05d.m4s'), '-hls_flags', 'independent_segments', path.join(dir, 'index.m3u8')];
+  const proc = spawn('nice', ['-n', full ? '10' : '5', 'ffmpeg', ...args], { stdio: ['ignore', 'ignore', 'pipe'] });
+  const key = {};
+  const cleanup = () => { try { proc.kill('SIGKILL'); } catch {} active.convert.delete(key); hlsSessions.delete(sid); fs.rm(dir, { recursive: true, force: true }, () => {}); };
+  active.convert.set(key, { proc, profile: profile?.id, full, live, cleanup });
+  hlsSessions.set(sid, { dir, profile: profile?.id, last: Date.now(), key, proc, cleanup });
+  let err = ''; proc.stderr.on('data', (d) => { if (err.length < 2000) err += d; });
+  proc.on('close', (c) => { active.convert.delete(key); if (c && c !== 255 && err) log('ffmpeg (hls):', err.trim().split('\n').pop()); });
+  proc.on('error', cleanup);
+  json(res, { url: `/hls/${sid}/index.m3u8` });
+}
+// Forget HLS sessions nobody has asked for in 90 seconds (stopped, closed the tab, or seeked elsewhere)
+setInterval(() => { for (const [, h] of hlsSessions) if (Date.now() - h.last > 90000) h.cleanup(); }, 30000).unref();
 
 // ---------------- live TV (M3U playlist, e.g. from an HDHomeRun tuner) ----------------
 let liveCache = { at: 0, url: '', channels: [] };
@@ -452,6 +488,23 @@ route('GET', '/stream/:id/convert', (req, res, { profile, params, q }) => {
   const it = lib.get(params.id); if (!it?.file || !canPlay(profile, it)) return fail(res, 404, 'Not found');
   convert(req, res, it.file.path, { t: +q.get('t') || 0, audio: +q.get('a') || 0, full: q.get('full') === '1', profile, maxW: Math.max(640, Math.min(3840, +q.get('w') || 1280)), src: it.probe?.v });
 });
+route('POST', '/stream/:id/hls', async (req, res, { profile, params }) => {
+  const it = lib.get(params.id); if (!it?.file || !canPlay(profile, it)) return fail(res, 404, 'Not found');
+  const b = await body(req);
+  startHLS(req, res, it.file.path, { t: Math.max(0, +b.t || 0), audio: Math.max(0, +b.a || 0), full: !!b.full, profile, maxW: Math.max(640, Math.min(3840, +b.w || 1280)), src: it.probe?.v });
+});
+route('GET', '/hls/:sid/:file', async (req, res, { profile, params }) => {
+  const h = hlsSessions.get(params.sid); if (!h || h.profile !== profile.id) return fail(res, 404, 'This stream has ended');
+  if (!/^(index\.m3u8|init\.mp4|seg\d{5}\.m4s)$/.test(params.file)) return fail(res, 404, 'Not found');
+  h.last = Date.now();
+  const f = path.join(h.dir, params.file);
+  // The first time, wait (up to 25 s) for ffmpeg to write the playlist and its first piece
+  for (let i = 0; i < 125 && !(fs.existsSync(f) && (params.file !== 'index.m3u8' || fs.readFileSync(f, 'utf8').includes('.m4s'))); i++) await new Promise((r) => setTimeout(r, 200));
+  if (!fs.existsSync(f)) return fail(res, 404, 'Not ready');
+  if (params.file === 'index.m3u8') return send(res, 200, fs.readFileSync(f), 'application/vnd.apple.mpegurl', { 'Cache-Control': 'no-store' });
+  serveFile(req, res, f, 'video/mp4', { cache: 'no-store' });
+});
+route('POST', '/hls/:sid/stop', (req, res, { profile, params }) => { const h = hlsSessions.get(params.sid); if (h && h.profile === profile.id) h.cleanup(); json(res, { ok: true }); });
 route('GET', '/trailer/:id', (req, res, { profile, params }) => { const it = lib.get(params.id); if (!it?._trailerPath || !canPlay(profile, it)) return fail(res, 404, 'Not found'); serveFile(req, res, it._trailerPath, null, { track: true }); });
 route('GET', '/subs/:id/:key', async (req, res, { profile, params }) => {
   const it = lib.get(params.id); if (!it?.file || !canPlay(profile, it)) return fail(res, 404, 'Not found');
@@ -470,6 +523,11 @@ route('GET', '/subs/:id/:key', async (req, res, { profile, params }) => {
     return serveFile(req, res, cache, MIME['.vtt']);
   }
   fail(res, 404, 'Not found');
+});
+route('POST', '/live/:i/hls', async (req, res, { profile, params }) => {
+  if (profile.kids) return fail(res, 403, 'Not available');
+  const ch = (await liveChannels())[+params.i]; if (!ch) return fail(res, 404, 'No such channel');
+  startHLS(req, res, ch.url, { live: true, full: store.get('settings').allowFullConvert, profile });
 });
 route('GET', '/live/:i', async (req, res, { profile, params }) => {
   if (profile.kids) return fail(res, 403, 'Not available');

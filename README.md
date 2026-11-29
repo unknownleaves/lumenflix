@@ -155,6 +155,10 @@ You need Node.js 20 or later. ffmpeg is optional.
 MEDIA_DIR=/path/with/movies-tv-home DATA_DIR=./data node server/server.js
 ```
 
+## Safari, iPhone and iPad
+
+Apple's browsers are stricter than Chrome: they can't play MKV files, and they won't accept a video that's converted as one continuous stream. When a video needs converting there, Lumenflix switches to **HLS**, Apple's own streaming format. It sends the video in small 4-second pieces, kept a little ahead of playback in the data folder and deleted when you stop. HEVC video is passed through untouched (tagged `hvc1`, which Apple requires), so iPhones and Macs usually only need the sound converted. On iPhone, the full-screen button opens the iPhone's own player.
+
 ## Limits worth knowing
 
 - Browsers play H.264 everywhere. HEVC/H.265 plays in Safari, Edge and most recent TVs and phones; on others it needs video conversion turned on.

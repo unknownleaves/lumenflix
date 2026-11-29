@@ -531,10 +531,23 @@ function mountPlayer(it, startT) {
     }
     applyCues(); post('/api/prefs', { subLang: key ? (it.subs.find((s) => s.key === key)?.lang || '') : '' }).catch(() => {});
   }
+  // Safari / iPhone / iPad: converted video arrives as HLS (Apple's streaming format) instead of one long stream
+  const useHLS = /Apple/.test(navigator.vendor || '') && !!v.canPlayType('application/vnd.apple.mpegurl');
+  let hlsSid = null, hlsSeq = 0;
+  function startHLSPlay(url, body) {
+    const my = ++hlsSeq;
+    $('#pmode').textContent = 'Preparing video…';
+    post(url, body).then((r) => {
+      if (my !== hlsSeq) return;
+      hlsSid = r.url.split('/')[2]; v.src = r.url; v.playbackRate = P.speed; v.play().catch(() => {}); $('#pmode').textContent = modeText();
+    }).catch((e) => { if (my === hlsSeq) cantPlay(e.message); });
+  }
+  const stopHLS = () => { if (hlsSid) fetch(`/hls/${hlsSid}/stop`, { method: 'POST', keepalive: true, credentials: 'same-origin', headers: { 'X-Lumenflix': '1' } }).catch(() => {}); hlsSid = null; };
   function load(t) {
     P.ended = false;
-    if (P.mode === 'live') { v.src = `/live/${it.liveIdx}`; P.offset = 0; }
+    if (P.mode === 'live') { P.offset = 0; if (useHLS) startHLSPlay(`/live/${it.liveIdx}/hls`, {}); else v.src = `/live/${it.liveIdx}`; }
     else if (P.mode === 'direct') { P.offset = 0; v.src = `/stream/${it.id}`; if (t) v.addEventListener('loadedmetadata', () => { v.currentTime = t; }, { once: true }); }
+    else if (useHLS) { P.offset = Math.max(0, Math.floor(t)); startHLSPlay(`/stream/${it.id}/hls`, { t: P.offset, a: P.audio, full: P.mode === 'convert', w: convW() }); }
     else { P.offset = Math.max(0, Math.floor(t)); v.src = `/stream/${it.id}/convert?t=${P.offset}&a=${P.audio}${P.mode === 'convert' ? '&full=1&w=' + convW() : ''}`; }
     v.playbackRate = P.speed;
     v.play().catch(() => {}); applyCues(); $('#pmode').textContent = modeText();
@@ -680,7 +693,7 @@ function mountPlayer(it, startT) {
   $('#skip').onclick = () => seekTo(it.intro.introEnd);
   $('#pnext') && ($('#pnext').onclick = playNext);
   $('#peps') && ($('#peps').onclick = () => { report(true); go(it.private && it.folderId ? '/folder/' + it.folderId : '/title/' + it.showId + '?s=' + it.season); });
-  $('#pfull').onclick = () => document.fullscreenElement ? document.exitFullscreen() : pl.requestFullscreen?.().catch(() => {});
+  $('#pfull').onclick = () => { if (document.fullscreenElement || document.webkitFullscreenElement) return (document.exitFullscreen || document.webkitExitFullscreen).call(document); const req = pl.requestFullscreen || pl.webkitRequestFullscreen; if (req) Promise.resolve(req.call(pl)).catch(() => v.webkitEnterFullscreen?.()); else v.webkitEnterFullscreen?.(); };   // iPhone: its own full-screen player
   $('#ppip') && ($('#ppip').onclick = () => document.pictureInPictureElement ? document.exitPictureInPicture() : v.requestPictureInPicture().catch(() => toast('Picture in picture isn’t available')));
   $('#pcast') && ($('#pcast').onclick = () => { if (v.remote) v.remote.prompt().catch((e) => toast(e.name === 'NotSupportedError' ? 'No cast devices found on your network' : 'Casting was cancelled')); else v.webkitShowPlaybackTargetPicker(); });
   $('#pmoment') && ($('#pmoment').onclick = async () => { await post('/api/moments', { id: it.id, t: now() }); toast(`Saved moment at ${fmtT(now())}`); });
@@ -724,7 +737,7 @@ function mountPlayer(it, startT) {
   };
   document.addEventListener('keydown', keys);
   const onHide = () => report(true); window.addEventListener('pagehide', onHide);
-  cleanups.push(() => { report(true); clearInterval(countdown); clearTimeout(idleT); document.removeEventListener('keydown', keys); window.removeEventListener('pagehide', onHide); if (vv) { vv.destroy(); vv = null; } v.pause(); v.removeAttribute('src'); v.load(); });
+  cleanups.push(() => { report(true); clearInterval(countdown); clearTimeout(idleT); document.removeEventListener('keydown', keys); window.removeEventListener('pagehide', onHide); if (vv) { vv.destroy(); vv = null; } stopHLS(); v.pause(); v.removeAttribute('src'); v.load(); });
   // ---------- zoom, 3D and VR: Lumen VR Player's renderer, loaded only when a video needs it ----------
   const vr = it.vr || null;
   let VRmod = null, vv = null, fmt = it.live ? { projection: 'flat', stereo: 'mono', swap: false } : null, zoomWanted = false, inHeadset = false, headsetOK = false;
