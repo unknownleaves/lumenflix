@@ -559,7 +559,7 @@ function mountPlayer(it, startT) {
   // ---- when a file won't play: check what this browser supports, then try each fallback in turn ----
   const tried = new Set();
   const conv = () => S.server.convert || {};
-  const details = () => [(it.container || '').toUpperCase(), it.video ? `${(it.video.codec || '').toUpperCase()}${it.video.level ? ' level ' + (it.video.codec === 'h264' ? (it.video.level / 10).toFixed(1) : it.video.level) : ''}${it.video.bits > 8 ? ' 10-bit' : ''}${it.video.w ? ` ${it.video.w}×${it.video.h}` : ''}${it.video.fps ? ' ' + it.video.fps + 'fps' : ''}` : '', it.vr?.label || '', it.audio?.[0] ? `${(it.audio[0].codec || '').toUpperCase()} sound` : ''].filter(Boolean).join(' · ');
+  const details = () => [(it.container || '').toUpperCase(), it.video ? `${(it.video.codec || '').toUpperCase()}${it.video.level ? ' level ' + (it.video.codec === 'h264' ? (it.video.level / 10).toFixed(1) : it.video.codec === 'hevc' ? (it.video.level / 30).toFixed(1) : it.video.level) : ''}${it.video.bits > 8 ? ' 10-bit' : ''}${it.video.w ? ` ${it.video.w}×${it.video.h}` : ''}${it.video.fps ? ' ' + it.video.fps + 'fps' : ''}` : '', it.vr?.label || '', it.audio?.[0] ? `${(it.audio[0].codec || '').toUpperCase()} sound` : ''].filter(Boolean).join(' · ');
   // Can this browser decode the picture at its real size? (VR files are often 5760×2880 or 8K, beyond many PC decoders)
   let sizeOK = true;
   async function checkSize() {

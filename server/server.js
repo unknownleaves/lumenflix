@@ -92,14 +92,15 @@ function convertArgs(input, { t = 0, audio = 0, full = false, live = false, maxW
   const args = ['-hide_banner', '-loglevel', 'error'];
   // Output width: normal videos 1280 (1920 with hardware), VR up to 3840 with hardware or 2560 on the processor.
   const hw = full && lib.hw && !live;
-  const w = Math.min(maxW, hw ? 3840 : maxW > 1280 ? 2560 : 1280, src?.w || 99999);
+  // On the processor: 1280 wide for normal videos (fast enough to keep up), 2560 for VR (the app asks 3840 for VR)
+  const w = Math.min(maxW, hw ? 3840 : maxW >= 3840 ? 2560 : 1280, src?.w || 99999);
   const h = src?.w && src?.h ? Math.round(w * src.h / src.w / 2) * 2 : 0;
   if (hw) args.push('-hwaccel', 'vaapi', '-hwaccel_device', lib.hw.dev, '-hwaccel_output_format', 'vaapi');
   if (t > 0) args.push('-ss', String(t));
   if (hls && !live) args.push('-readrate', '2');   // stay a little ahead of playback instead of converting the whole film at once
   args.push('-protocol_whitelist', live ? 'http,https,tcp,tls,crypto,udp,rtp,rtsp' : 'file', '-i', input, '-map', '0:v:0', '-map', `0:a:${audio}?`, '-sn', '-dn');
   if (hw && h) args.push('-vf', `scale_vaapi=w=${w}:h=${h}:format=nv12`, '-c:v', 'h264_vaapi', '-qp', '23', '-bf', '0');
-  else if (full) args.push('-c:v', 'libx264', '-preset', w > 1280 ? 'superfast' : 'veryfast', '-crf', '23', '-vf', `scale='min(${w},iw)':-2`, '-pix_fmt', 'yuv420p');
+  else if (full) args.push('-c:v', 'libx264', '-preset', (src?.w || 0) * (src?.h || 0) > 2560 * 1440 || w > 1280 ? 'superfast' : 'veryfast', '-crf', '23', '-vf', `scale='min(${w},iw)':-2:flags=fast_bilinear`, '-pix_fmt', 'yuv420p');
   else { args.push('-c:v', 'copy'); if (src?.codec === 'hevc') args.push('-tag:v', 'hvc1'); }   // Apple devices only play HEVC tagged hvc1
   args.push('-c:a', 'aac', '-ac', '2', '-b:a', '160k');
   return args;

@@ -36,4 +36,4 @@ services:
       - DAC_OVERRIDE
     pids_limit: 200
     mem_limit: 768m
-    cpus: 2.0
+    cpus: 4.0                  # converting 4K HEVC on the processor needs several cores; Lumenflix only uses them while converting
