@@ -14,6 +14,8 @@ services:
       - TZ=Atlantic/Bermuda
       # REQUIRED if you use a remote link: a house password only you know (avoid $, # and spaces)
       # - LUMENFLIX_PASSWORD=
+      # Your UGREEN remote link(s), so the Android app can always reach Lumenflix away from home:
+      # - LUMENFLIX_REMOTE=https://app-8443-yourname.us14.ugdocker.link
     volumes:
       - ./data:/data                                   # saved inside this project's folder
       - /volume1/Media/Movies:/media/movies:ro

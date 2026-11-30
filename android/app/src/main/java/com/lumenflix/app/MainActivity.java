@@ -136,7 +136,7 @@ public class MainActivity extends Activity {
         box.addView(title("Found " + f.name));
         box.addView(body("On your Wi-Fi at " + f.ip + ". Type your Lumenflix password once and this phone stays signed in — at home and away."));
         EditText pw = field("Lumenflix password", true);
-        box.addView(pw);
+        box.addView(withEye(pw));
         if (error != null) box.addView(errorText(error));
         Button go = button("Sign in", true);
         Runnable submit = () -> {
@@ -178,7 +178,7 @@ public class MainActivity extends Activity {
         addr.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         box.addView(addr);
         EditText pw = field("Lumenflix password", true);
-        box.addView(pw);
+        box.addView(withEye(pw));
         if (error != null) box.addView(errorText(error));
         Button go = button("Sign in", true);
         go.setOnClickListener(v -> {
@@ -437,6 +437,10 @@ public class MainActivity extends Activity {
                 ui.post(() -> connect(null));
             }
 
+            @Override public void onReceivedHttpError(WebView v, WebResourceRequest req, android.webkit.WebResourceResponse resp) {
+                if (req.isForMainFrame() && resp.getStatusCode() == 401) ui.post(() -> connect(null));
+            }
+
             @Override public boolean onRenderProcessGone(WebView v, RenderProcessGoneDetail d) {
                 root.removeView(v); v.destroy(); web = null;
                 ui.post(() -> connect(null));
@@ -642,7 +646,7 @@ public class MainActivity extends Activity {
         e.setSingleLine(true);
         e.setInputType(password ? InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD : InputType.TYPE_CLASS_TEXT);
         e.setImeOptions(password ? EditorInfo.IME_ACTION_GO : EditorInfo.IME_ACTION_NEXT);
-        if (password) e.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_YES);
+        if (password) { e.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_YES); e.setTypeface(Typeface.DEFAULT); }
         GradientDrawable g = new GradientDrawable(); g.setColor(FIELD); g.setCornerRadius(dp(10));
         e.setBackground(g);
         e.setPadding(dp(16), dp(14), dp(16), dp(14));
@@ -650,6 +654,34 @@ public class MainActivity extends Activity {
         lp.topMargin = dp(10);
         e.setLayoutParams(lp);
         return e;
+    }
+
+    /** A password box with an eye button that shows or hides what you typed. */
+    private View withEye(EditText e) {
+        FrameLayout f = new FrameLayout(this);
+        LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(-1, -2);
+        flp.topMargin = dp(10);
+        f.setLayoutParams(flp);
+        e.setLayoutParams(new FrameLayout.LayoutParams(-1, -2));
+        e.setPadding(dp(16), dp(14), dp(56), dp(14));
+        f.addView(e);
+        android.widget.ImageButton eye = new android.widget.ImageButton(this);
+        eye.setImageResource(R.drawable.ic_eye);
+        eye.setBackground(null);
+        eye.setContentDescription("Show password");
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.END | Gravity.CENTER_VERTICAL);
+        lp.rightMargin = dp(4);
+        f.addView(eye, lp);
+        eye.setOnClickListener(v -> {
+            boolean show = (e.getInputType() & InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD) != InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD;
+            int sel = e.getSelectionEnd();
+            e.setInputType(InputType.TYPE_CLASS_TEXT | (show ? InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD : InputType.TYPE_TEXT_VARIATION_PASSWORD));
+            e.setTypeface(Typeface.DEFAULT);
+            e.setSelection(Math.max(0, Math.min(sel, e.length())));
+            eye.setImageResource(show ? R.drawable.ic_eye_off : R.drawable.ic_eye);
+            eye.setContentDescription(show ? "Hide password" : "Show password");
+        });
+        return f;
     }
 
     private Button button(String text, boolean primary) {

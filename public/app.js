@@ -14,6 +14,7 @@ async function api(url, opts = {}) {
   if (opts.body !== undefined) { o.body = JSON.stringify(opts.body); o.headers['Content-Type'] = 'application/json'; }
   const r = await fetch(url, o);
   let data = null; try { data = await r.json(); } catch {}
+  if (r.status === 401 && data?.signin) { location.href = '/login'; throw new Error('Sign in first'); }
   if (r.status === 401 && !url.includes('/api/select')) { go('/profiles'); throw new Error('Pick a profile'); }
   if (!r.ok) throw new Error(data?.error || `Request failed (${r.status})`);
   return data;
@@ -1041,6 +1042,10 @@ on(/^\/settings$/, async () => {
       <p class="muted" style="margin:0;font-size:13px">Addresses the app will use · home: ${esc(adr.local.join(', ') || 'not seen yet. Open Lumenflix once at home')} · away: ${esc(adr.remote.join(', ') || 'not seen yet. Open your remote link once')}</p>
       ${S.me.admin ? `<label class="field" style="margin-top:6px">Remote address (optional, if it isn't detected)<span class="row-h"><input id="remoteaddr" class="input" style="flex:1 1 280px" placeholder="https://app-8787-yourname.us14.ugdocker.link" value="${esc(S.server.remoteAddress || '')}"><button class="btn small" id="saveremote">Save</button></span></label>
       <div class="stack" style="gap:0;margin-top:6px"><b style="font-weight:500">Connected phones</b>${devs.length ? devs.map((d) => `<div class="lrow"><span class="grow"><b style="font-weight:500">${esc(d.name)}${d.current ? ' (this one)' : ''}</b><span class="muted" style="font-size:13px">Connected ${ago(d.created)} · last used ${ago(d.lastSeen)}${d.lastIP ? ' from ' + esc(d.lastIP) : ''}</span></span><button class="btn small" data-revoke="${d.id}">Sign out</button></div>`).join('') : '<p class="muted" style="margin:6px 0 0;font-size:14px">None yet.</p>'}</div>` : ''}`;
+    if (!inApp && S.server.house) {
+      box.insertAdjacentHTML('beforeend', `<div class="lrow" style="margin-top:8px"><span class="grow"><b style="font-weight:500">This browser</b><span class="muted" style="font-size:13px">Signed in with your Lumenflix password</span></span><button class="btn small" id="houseout">Sign out</button></div>`);
+      $('#houseout').onclick = async () => { if (!confirm('Sign this browser out of Lumenflix?')) return; await post('/api/logout').catch(() => {}); location.href = '/login?e=out'; };
+    }
     $('#appconnect')?.addEventListener('click', async () => {
       const r = await post('/api/app/code').catch((e) => toast(e.message)); if (!r) return;
       $('#applink').innerHTML = `<div class="panel stack" style="background:var(--bg)"><b>On your Android phone:</b><span class="muted" style="font-size:14px">With the app installed, tap the button below. The link works once and expires in 10 minutes.</span><a class="btn primary" href="${esc(r.link)}" style="align-self:flex-start">Open in the Lumenflix app</a></div>`;

@@ -202,6 +202,7 @@ route('GET', '/api/state', (req, res, { profile }) => json(res, {
   prefs: profile ? store.user(profile.id).prefs : null, hasFfmpeg: lib.hasFfmpeg, scanning: lib.scanning, lastScan: lib.lastScan,
   libraries: lib.libs.map((l) => ({ name: l.name, type: l.type, path: l.path, ok: fs.existsSync(l.path), count: lib.all().filter((i) => i.lib === l.name && i.type !== 'episode').length })),
   live: !!store.get('settings').liveM3u, httpsPort: httpsOn ? HTTPS_PORT : null,
+  house: !!PASSWORD,
   remoteAddress: profile?.admin ? store.get('settings').remoteAddress || '' : undefined,
   security: { password: !!PASSWORD, remote: SEC.isRemote(req), adminsWithoutPin: store.get('profiles').filter((p) => p.admin && !p.pin).map((p) => p.name), profilesWithoutPin: store.get('profiles').filter((p) => !p.pin && !p.kids).length },
   convert: { remux: !!store.get('settings').allowRemux && lib.hasFfmpeg, full: !!store.get('settings').allowFullConvert && lib.hasFfmpeg, hw: !!lib.hw }
@@ -574,6 +575,60 @@ route('POST', '/api/app/signout', (req, res) => { if (req.device) devices.revoke
 route('GET', '/api/devices', (req, res, { profile }) => { if (!isAdmin(profile)) return fail(res, 403, 'Admins only'); json(res, devices.list.map((d) => ({ ...devices.pub(d), current: req.device?.id === d.id }))); });
 route('DELETE', '/api/devices/:id', (req, res, { profile, params }) => { if (!isAdmin(profile)) return fail(res, 403, 'Admins only'); devices.revoke(params.id); log(`app signed out by ${profile.name}: ${params.id}`); json(res, { ok: true }); });
 
+// ---------------- house password sign-in page ----------------
+// Signing in gives this browser a cookie derived from the password, so changing LUMENFLIX_PASSWORD signs every browser out.
+const houseKey = () => crypto.createHmac('sha256', secret()).update('house-session:' + PASSWORD).digest('base64url');
+const houseOK = (req) => {
+  const c = cookies(req).lf_auth;
+  return !!c && SEC.sameSecret(c, houseKey(), secret());   // only the sign-in page can sign you in, so every try goes through the guessing protection
+};
+const htmlEsc = (t) => String(t).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+function loginPage(err, wait) {
+  const msg = err === 'wrong' ? 'That password isn’t right. Check capital letters and try again.'
+    : err === 'wait' ? `Too many wrong tries. Try again in ${Math.max(1, Math.ceil((+wait || 60) / 60))} minute${(+wait || 60) > 60 ? 's' : ''}.`
+    : err === 'out' ? 'You’re signed out.' : '';
+  const name = htmlEsc(store.get('settings').serverName || 'Lumenflix');
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="color-scheme" content="dark"><meta name="theme-color" content="#0C0C0E"><meta name="robots" content="noindex"><title>Sign in · ${name}</title><link rel="icon" href="/icon.svg">
+<style>*{box-sizing:border-box}html,body{height:100%}body{margin:0;min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:24px max(16px,env(safe-area-inset-right)) 24px max(16px,env(safe-area-inset-left));background:radial-gradient(ellipse at top,#1d1a14 0%,#0C0C0E 60%);color:#EDEAE4;font:16px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-text-size-adjust:100%}
+form{width:100%;max-width:400px;display:flex;flex-direction:column;gap:18px;padding:36px 32px;border-radius:20px;background:#141417;border:1px solid #2A2A30;box-shadow:0 30px 80px rgba(0,0,0,.5)}
+.brand{display:flex;align-items:center;gap:10px;font-weight:800;letter-spacing:.2em;color:#F5B544;font-size:15px}h1{margin:0;font-size:26px;font-weight:700}.sub{margin:-8px 0 0;color:#A8A49C;font-size:15px}
+label{font-size:14px;color:#A8A49C}.pw{position:relative;margin-top:6px}input{width:100%;min-height:52px;padding:0 54px 0 16px;border-radius:12px;border:1px solid #33333A;background:#0C0C0E;color:#EDEAE4;font-size:17px}
+input:focus-visible,button:focus-visible{outline:3px solid #F5B544;outline-offset:2px}.eye{position:absolute;right:4px;top:4px;width:44px;height:44px;display:grid;place-items:center;border:0;border-radius:10px;background:transparent;color:#A8A49C;cursor:pointer}.eye:hover{color:#EDEAE4;background:#1F1F24}
+.go{min-height:52px;border:0;border-radius:26px;background:#F5B544;color:#141210;font-size:17px;font-weight:700;cursor:pointer}.go:hover{filter:brightness(1.07)}.err{margin:0;color:#FF8A7A;font-size:14px}.note{margin:0;color:#7E7A73;font-size:13px;line-height:1.5}
+.off{display:none}.shown .on{display:none}.shown .off{display:block}@media (max-width:480px){form{padding:28px 22px;border-radius:16px}h1{font-size:23px}}</style></head>
+<body><form method="post" action="/login" autocomplete="on">
+<div class="brand"><svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><circle cx="13" cy="13" r="12" fill="none" stroke="#F5B544" stroke-width="2"/><path d="M10 8.5v9l7.5-4.5z" fill="#F5B544"/></svg>LUMENFLIX</div>
+<h1>Sign in</h1><p class="sub">to ${name}</p>
+<input type="text" name="username" value="lumenflix" autocomplete="username" hidden aria-hidden="true" tabindex="-1">
+<div><label for="pw">Password</label><div class="pw" id="pwbox"><input id="pw" type="password" name="password" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" required autofocus maxlength="200">
+<button type="button" class="eye" id="eye" aria-label="Show password" aria-pressed="false" aria-controls="pw"><svg class="on" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg><svg class="off" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3l18 18M10.6 5.1A10.6 10.6 0 0 1 12 5c6.4 0 10 7 10 7a17.6 17.6 0 0 1-3.2 4.1M6.6 6.6C3.8 8.4 2 12 2 12s3.6 7 10 7a10 10 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg></button></div></div>
+${msg ? `<p class="err" role="alert">${msg}</p>` : ''}<button class="go" type="submit">Sign in</button>
+<p class="note">You’ll stay signed in on this device. On a shared computer, sign out from Settings when you’re done.</p></form><script src="/login.js"></script></body></html>`;
+}
+function readForm(req) {
+  return new Promise((resolve) => {
+    let b = ''; req.on('data', (d) => { b += d; if (b.length > 4096) { req.destroy(); resolve(new URLSearchParams()); } });
+    req.on('end', () => resolve(new URLSearchParams(b)));
+  });
+}
+async function houseLogin(req, res) {
+  const back = (q) => { res.writeHead(303, { Location: '/login' + q, 'Cache-Control': 'no-store' }); res.end(); };
+  if (req.headers['sec-fetch-site'] === 'cross-site') return send(res, 403, 'Refused', 'text/plain');   // another website can't sign you in
+  const who = SEC.clientIP(req), wait = pwThrottle.blocked(who) || (pwThrottle.lockdown && SEC.isRemote(req) ? 300 : 0);
+  if (wait) return back(`?e=wait&w=${wait}`);
+  const pw = (await readForm(req)).get('password') || '';
+  if (!SEC.sameSecret(pw, PASSWORD, secret())) {
+    const locked = pwThrottle.fail(who); log(`wrong password from ${who}${locked ? `, locked for ${locked}s` : ''}`);
+    if (pwThrottle.underAttack) await new Promise((r) => setTimeout(r, 2000));
+    return back(locked ? `?e=wait&w=${locked}` : '?e=wrong');
+  }
+  pwThrottle.ok(who);
+  log(`signed in from ${who}`);
+  res.writeHead(303, { Location: '/', 'Cache-Control': 'no-store', 'Set-Cookie': `lf_auth=${houseKey()}; ${SEC.cookieFlags(req)}` });
+  res.end();
+}
+route('POST', '/api/logout', (req, res) => send(res, 200, '{"ok":true}', 'application/json', { 'Set-Cookie': [`lf_auth=; ${SEC.cookieFlags(req).replace('Max-Age=31536000', 'Max-Age=0')}`, `lf_profile=; ${SEC.cookieFlags(req).replace('Max-Age=31536000', 'Max-Age=0')}`] }), { open: true });
+
 // ---------------- server ----------------
 const server = http.createServer(async (req, res) => {
   try {
@@ -591,19 +646,18 @@ const server = http.createServer(async (req, res) => {
     if (device) { device.lastIP = SEC.clientIP(req); req.device = device; }
     // 2. From outside your home network, a house password is required
     if (!PASSWORD && !device && SEC.isRemote(req)) return send(res, 403, 'Lumenflix is being reached from outside your home network, but no password is set. Add LUMENFLIX_PASSWORD to the compose file and redeploy.', 'text/plain; charset=utf-8');
-    // 3. The house password, with guessing protection
+    // 3. The house password: Lumenflix's own sign-in page (works on desktop, phones, TVs and through relays)
     if (PASSWORD && !device) {
-      const who = SEC.clientIP(req), wait = pwThrottle.blocked(who) || (pwThrottle.lockdown && SEC.isRemote(req) ? 300 : 0);
-      if (wait) { res.writeHead(429, { 'Retry-After': String(wait), 'Content-Type': 'text/plain; charset=utf-8' }); return res.end(`Too many wrong passwords. Try again in ${Math.ceil(wait / 60)} minute${wait > 60 ? 's' : ''}.`); }
-      const a = String(req.headers.authorization || ''); const given = /^basic /i.test(a) ? Buffer.from(a.slice(6), 'base64').toString().split(':').slice(1).join(':') : null;
-      if (given === null || !SEC.sameSecret(given, PASSWORD, secret())) {
-        if (given !== null) {
-          const locked = pwThrottle.fail(who); log(`wrong password from ${who}${locked ? `, locked for ${locked}s` : ''}`);
-          if (pwThrottle.underAttack) await new Promise((r) => setTimeout(r, 2000)); // many failures everywhere: slow them all down
+      if (path0 === '/login.js' || path0 === '/icon.svg') return serveFile(req, res, path.join(PUBLIC, path0.slice(1)), null, { cache: 'no-cache' });
+      if (path0 === '/login' && req.method === 'POST') return houseLogin(req, res);
+      if (!houseOK(req)) {
+        if (/^\/(api|stream|img|subs|pic|live|hls|trailer|thumb|vr)(\/|$)/.test(path0) || req.method !== 'GET') {
+          res.writeHead(401, { 'WWW-Authenticate': 'Lumenflix', 'Content-Type': 'application/json; charset=utf-8' }); return res.end('{"error":"Sign in first","signin":true}');
         }
-        res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="Lumenflix", charset="UTF-8"', 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Password required');
+        const q = new URL(req.url, 'http://x').searchParams;
+        return send(res, 401, loginPage(q.get('e'), q.get('w')), 'text/html; charset=utf-8', { 'Cache-Control': 'no-store', 'WWW-Authenticate': 'Lumenflix' });
       }
-      pwThrottle.ok(who);
+      if (path0 === '/login') { res.writeHead(303, { Location: '/' }); return res.end(); }
     }
     devices.learn(req);   // remember the addresses this server is reached on (for the app)
     // 4. Changes must come from Lumenflix's own pages

@@ -65,7 +65,8 @@ class Devices {
   }
   addresses() {
     const a = this.store.get('addresses'); const manual = this.store.get('settings').remoteAddress;
-    const remote = [...new Set([manual, ...a.remote].filter(Boolean))];
+    const fixed = String(process.env.LUMENFLIX_REMOTE || '').split(',').map((x) => x.trim().replace(/\/+$/, '')).filter((x) => /^https:\/\/[a-z0-9.-]+(:\d+)?$/i.test(x));
+    const remote = [...new Set([...fixed, manual, ...a.remote].filter(Boolean))];
     return { local: [...a.local], remote };
   }
 }
