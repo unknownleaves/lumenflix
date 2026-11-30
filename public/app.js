@@ -992,6 +992,7 @@ on(/^\/settings$/, async () => {
       ]; const bad = checks.filter((c) => !c[0]); return S.me.admin ? `<section class="panel stack" style="gap:0;${bad.length ? 'border-color:var(--live)' : ''}"><h2 style="font-size:22px">Security</h2>
       ${checks.map(([ok, good, badText]) => `<div class="lrow" style="flex-wrap:nowrap"><span style="font-size:18px;color:${ok ? 'var(--ok)' : 'var(--live)'}" aria-hidden="true">${ok ? '✓' : '!'}</span><span class="grow"><b style="font-weight:500">${esc(ok ? good : badText)}</b></span></div>`).join('')}
       <p class="muted" style="margin:10px 0 0;font-size:13px">Wrong passwords and PINs are limited: after 5 tries, that device is locked out for a minute, then longer each time. Attempts are logged.</p></section>` : ''; })()}
+    <section class="panel stack" id="appsec"><h2 style="font-size:22px">Lumenflix app for Android</h2><p class="muted" style="margin:0">Loading…</p></section>
     <section class="panel stack" style="gap:0"><h2 style="font-size:22px">This device</h2>
       ${sw('lite', S.lite, 'Lite mode', 'Plain backgrounds, no animations, no big background pictures. Best for older TVs and slow devices.')}
       ${sw('tint', S.tint, 'Colour-matched backgrounds', 'Tints title pages to match the poster.')}
@@ -1024,6 +1025,29 @@ on(/^\/settings$/, async () => {
       <p class="muted" style="font-size:13px;margin:12px 0 0">Change folders in your Docker setup (see README).</p></section>` : `<p class="muted">Server settings can only be changed from an admin profile.</p>`}
     </div>
     <aside class="panel stack" id="srv"><h2 style="font-size:18px">Server right now</h2><p class="muted">Loading…</p></aside></div></div>`, '', 'Settings');
+  // ---- Lumenflix app: download, connect this phone in one tap, connected phones ----
+  (async () => {
+    const box = $('#appsec'); if (!box) return;
+    const inApp = /LumenflixApp/.test(navigator.userAgent);
+    const info = await api('/api/app/info').catch(() => null); if (!info) return box.remove();
+    const devs = S.me.admin ? await api('/api/devices').catch(() => []) : [];
+    const adr = info.addresses;
+    box.innerHTML = `<h2 style="font-size:22px">Lumenflix app for Android</h2>
+      ${inApp ? `<p style="margin:0">You're using the Lumenflix app. It finds your server at home and uses your remote link when you're out.</p><a class="btn" href="/app/signout" style="align-self:flex-start">Sign out of this app</a>` : `
+      <p class="muted" style="margin:0;line-height:1.5">The app connects by itself: at home it finds this server on your Wi-Fi, and away from home it uses your remote link. Nothing to type except your password the first time.</p>
+      <div class="row-h"><a class="btn" href="${esc(info.download)}" target="_blank" rel="noopener noreferrer">${I.down(18)}Download the app (APK)</a>
+      ${S.me.kids ? '' : '<button class="btn primary" id="appconnect">Connect the app on this phone</button>'}</div>
+      <div id="applink"></div>`}
+      <p class="muted" style="margin:0;font-size:13px">Addresses the app will use · home: ${esc(adr.local.join(', ') || 'not seen yet. Open Lumenflix once at home')} · away: ${esc(adr.remote.join(', ') || 'not seen yet. Open your remote link once')}</p>
+      ${S.me.admin ? `<label class="field" style="margin-top:6px">Remote address (optional, if it isn't detected)<span class="row-h"><input id="remoteaddr" class="input" style="flex:1 1 280px" placeholder="https://app-8787-yourname.us14.ugdocker.link" value="${esc(S.server.remoteAddress || '')}"><button class="btn small" id="saveremote">Save</button></span></label>
+      <div class="stack" style="gap:0;margin-top:6px"><b style="font-weight:500">Connected phones</b>${devs.length ? devs.map((d) => `<div class="lrow"><span class="grow"><b style="font-weight:500">${esc(d.name)}${d.current ? ' (this one)' : ''}</b><span class="muted" style="font-size:13px">Connected ${ago(d.created)} · last used ${ago(d.lastSeen)}${d.lastIP ? ' from ' + esc(d.lastIP) : ''}</span></span><button class="btn small" data-revoke="${d.id}">Sign out</button></div>`).join('') : '<p class="muted" style="margin:6px 0 0;font-size:14px">None yet.</p>'}</div>` : ''}`;
+    $('#appconnect')?.addEventListener('click', async () => {
+      const r = await post('/api/app/code').catch((e) => toast(e.message)); if (!r) return;
+      $('#applink').innerHTML = `<div class="panel stack" style="background:var(--bg)"><b>On your Android phone:</b><span class="muted" style="font-size:14px">With the app installed, tap the button below. The link works once and expires in 10 minutes.</span><a class="btn primary" href="${esc(r.link)}" style="align-self:flex-start">Open in the Lumenflix app</a></div>`;
+    });
+    $('#saveremote')?.addEventListener('click', async () => { try { await api('/api/settings', { method: 'PUT', body: { remoteAddress: $('#remoteaddr').value } }); toast('Saved'); } catch (e) { toast(e.message); } });
+    $$('[data-revoke]', box).forEach((b) => b.onclick = async () => { if (!confirm('Sign this phone out? It will need to connect again.')) return; await api('/api/devices/' + b.dataset.revoke, { method: 'DELETE' }); b.closest('.lrow').remove(); toast('Signed out'); });
+  })();
   const subsize = store.get('subsize', '1em'); $('#subsize').value = subsize;
   $('#subsize').onchange = (e) => { store.set('subsize', e.target.value); document.documentElement.style.setProperty('--subsize', e.target.value); };
   $$('[data-sw]').forEach((b) => b.onclick = async () => {

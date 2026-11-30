@@ -1,0 +1,82 @@
+# Builds the Lumenflix Android app and publishes it as a GitHub Release (Lumenflix.apk).
+name: Android app
+
+on:
+  push:
+    branches: [main]
+    paths: ['android/**', '.github/workflows/android.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write   # needed only to publish the release with the APK
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      VERSION_CODE: ${{ github.run_number }}
+      VERSION_NAME: 1.${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1 # v4.4.4
+        with:
+          gradle-version: '8.9'
+
+      - name: Signing key
+        env:
+          KS_B64: ${{ secrets.LF_KEYSTORE_B64 }}
+          KS_PW: ${{ secrets.LF_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "$KS_B64" ] && [ -n "$KS_PW" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/lumenflix.jks"
+            echo "LF_KEYSTORE=$RUNNER_TEMP/lumenflix.jks" >> "$GITHUB_ENV"
+            echo "LF_KEYSTORE_PASSWORD=$KS_PW" >> "$GITHUB_ENV"
+            echo "SIGNED=yes" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No signing key in repository secrets: this build uses a temporary key, so it won't install over an older copy."
+            echo "SIGNED=no" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build
+        run: |
+          set -o pipefail
+          gradle -p android --no-daemon --stacktrace assembleRelease 2>&1 | tee build.log || {
+            grep -E '^/.+\.(java|xml):[0-9]+: (error|warning):' build.log | head -40 | while IFS= read -r l; do
+              f=$(echo "$l" | cut -d: -f1 | sed "s#^$GITHUB_WORKSPACE/##"); n=$(echo "$l" | cut -d: -f2); m=$(echo "$l" | cut -d: -f3-)
+              echo "::error file=$f,line=$n::$m"
+            done
+            grep -A6 'What went wrong' build.log | head -30 | sed 's/^/::error::/'
+            grep -E 'AAPT: error|error: resource|ERROR:' build.log | head -20 | sed 's/^/::error::/'
+            exit 1
+          }
+          cp android/app/build/outputs/apk/release/app-release.apk Lumenflix.apk
+          sha256sum Lumenflix.apk | tee Lumenflix.apk.sha256
+
+      - name: Publish release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          note="Install: open this page on your Android phone, tap Lumenflix.apk, then open it (allow your browser to install apps when asked). Open the app on your home Wi-Fi and type your Lumenflix password once."
+          if [ "$SIGNED" = no ]; then note="$note
+
+          Test build (temporary key): remove the old app before installing this one."; fi
+          note="$note
+
+          SHA-256: $(cut -d' ' -f1 Lumenflix.apk.sha256)"
+          gh release create "app-v$VERSION_NAME" Lumenflix.apk Lumenflix.apk.sha256 \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Lumenflix for Android $VERSION_NAME" --notes "$note" --latest

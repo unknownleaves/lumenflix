@@ -12,6 +12,7 @@ const { Library, id: hid } = require('./library');
 const { Catalog, maturity } = require('./catalog');
 const { Online } = require('./online');
 const SEC = require('./security');
+const { Devices } = require('./devices');
 
 const PORT = +process.env.PORT || 8787;
 const DATA = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
@@ -32,6 +33,9 @@ const store = new Store(DATA);
 const lib = new Library(store, parseLibs(), log);
 const cat = new Catalog(lib, store);
 const online = new Online(store, lib, log);
+const devices = new Devices(store, () => store.get('settings').secret);
+let certFp = '';   // fingerprint of the secure address's certificate, so the app can recognise this server at home
+const APP_URL = 'https://github.com/unknownleaves/lumenflix/releases/latest/download/Lumenflix.apk';
 const active = { direct: new Set(), convert: new Map() };
 
 // ---------------- helpers ----------------
@@ -198,6 +202,7 @@ route('GET', '/api/state', (req, res, { profile }) => json(res, {
   prefs: profile ? store.user(profile.id).prefs : null, hasFfmpeg: lib.hasFfmpeg, scanning: lib.scanning, lastScan: lib.lastScan,
   libraries: lib.libs.map((l) => ({ name: l.name, type: l.type, path: l.path, ok: fs.existsSync(l.path), count: lib.all().filter((i) => i.lib === l.name && i.type !== 'episode').length })),
   live: !!store.get('settings').liveM3u, httpsPort: httpsOn ? HTTPS_PORT : null,
+  remoteAddress: profile?.admin ? store.get('settings').remoteAddress || '' : undefined,
   security: { password: !!PASSWORD, remote: SEC.isRemote(req), adminsWithoutPin: store.get('profiles').filter((p) => p.admin && !p.pin).map((p) => p.name), profilesWithoutPin: store.get('profiles').filter((p) => !p.pin && !p.kids).length },
   convert: { remux: !!store.get('settings').allowRemux && lib.hasFfmpeg, full: !!store.get('settings').allowFullConvert && lib.hasFfmpeg, hw: !!lib.hw }
 }), { open: true });
@@ -401,6 +406,7 @@ route('PUT', '/api/settings', async (req, res, { profile }) => {
   if ('liveM3u' in b) { const v = String(b.liveM3u || '').trim(); if (v && (!/^https?:\/\//i.test(v) || !SEC.streamURLOK(v))) return fail(res, 400, 'Use the http address of your tuner\u2019s channel list, e.g. http://192.168.1.50/lineup.m3u'); s.liveM3u = v; liveCache.at = 0; }
   if (b.serverName) s.serverName = String(b.serverName).slice(0, 40);
   if ('onlineMeta' in b) s.onlineMeta = !!b.onlineMeta;
+  if ('remoteAddress' in b) { const v = String(b.remoteAddress || '').trim().replace(/\/+$/, ''); if (v && !/^https:\/\/[a-z0-9.-]+(:\d+)?$/i.test(v)) return fail(res, 400, 'Use an https address, e.g. https://app-8787-yourname.us14.ugdocker.link'); s.remoteAddress = v; }
   if ('tmdbKey' in b && !String(b.tmdbKey).startsWith('••••')) s.tmdbKey = String(b.tmdbKey || '').trim().slice(0, 400);
   store.save('settings');
   if ('onlineMeta' in b || 'tmdbKey' in b) online.afterScan();
@@ -536,16 +542,57 @@ route('GET', '/live/:i', async (req, res, { profile, params }) => {
   convert(req, res, ch.url, { live: true, full: store.get('settings').allowFullConvert, profile });
 });
 
+// ---------------- the Lumenflix app (Android) ----------------
+async function appPair(req, res) {
+  if (!SEC.sameOrigin(req)) return fail(res, 403, 'Refused');
+  const who = SEC.clientIP(req), wait = pwThrottle.blocked(who) || (pwThrottle.lockdown && SEC.isRemote(req) ? 300 : 0);
+  if (wait) return fail(res, 429, `Too many wrong tries. Try again in ${Math.ceil(wait / 60)} minute${wait > 60 ? 's' : ''}.`);
+  const b = await body(req);
+  let ok = false;
+  if (b.code) ok = devices.useCode(b.code);
+  else if (PASSWORD) ok = typeof b.password === 'string' && SEC.sameSecret(b.password, PASSWORD, secret());
+  else ok = !SEC.isRemote(req);   // no house password set: phones can only be connected at home
+  if (!ok) {
+    const locked = pwThrottle.fail(who); log(`app connection refused from ${who}${locked ? `, locked for ${locked}s` : ''}`);
+    return fail(res, 401, b.code ? 'That link has expired or was already used. Make a new one in Settings.' : PASSWORD ? 'That password isn’t right.' : 'Connect the app at home the first time.');
+  }
+  pwThrottle.ok(who);
+  devices.learn(req);
+  const { token, device } = devices.issue(b.device, who);
+  log(`app connected: ${device.name} from ${who}`);
+  send(res, 200, JSON.stringify({ token, ...appInfo() }), 'application/json; charset=utf-8', { 'Set-Cookie': `lf_dev=${token}; ${SEC.cookieFlags(req).replace('Max-Age=31536000', 'Max-Age=315360000')}` });
+}
+const appInfo = () => ({ id: devices.serverId(), name: store.get('settings').serverName, addresses: devices.addresses(), https: httpsOn ? HTTPS_PORT : null, http: PORT, cert: certFp });
+route('GET', '/api/app/info', (req, res) => json(res, { ...appInfo(), download: APP_URL, inApp: !!req.device }));
+route('POST', '/api/app/code', (req, res, { profile }) => {
+  if (profile.kids) return fail(res, 403, 'Ask a grown-up to connect the app.');
+  const code = devices.newCode(); const i = appInfo();
+  const q = new URLSearchParams({ code, id: i.id, l: i.addresses.local.join(','), r: i.addresses.remote.join(','), hp: String(i.https || ''), p: String(i.http) });
+  json(res, { link: `lumenflix://pair?${q}`, expires: Date.now() + 600000 });
+});
+route('POST', '/api/app/signout', (req, res) => { if (req.device) devices.revoke(req.device.id); send(res, 200, '{"ok":true}', 'application/json', { 'Set-Cookie': `lf_dev=; ${SEC.cookieFlags(req).replace('Max-Age=31536000', 'Max-Age=0')}` }); });
+route('GET', '/api/devices', (req, res, { profile }) => { if (!isAdmin(profile)) return fail(res, 403, 'Admins only'); json(res, devices.list.map((d) => ({ ...devices.pub(d), current: req.device?.id === d.id }))); });
+route('DELETE', '/api/devices/:id', (req, res, { profile, params }) => { if (!isAdmin(profile)) return fail(res, 403, 'Admins only'); devices.revoke(params.id); log(`app signed out by ${profile.name}: ${params.id}`); json(res, { ok: true }); });
+
 // ---------------- server ----------------
 const server = http.createServer(async (req, res) => {
   try {
     for (const [k, v] of Object.entries(SEC.securityHeaders(req))) res.setHeader(k, v);
     // 1. Only answer to this server's own names (stops DNS-rebinding attacks from websites you visit)
     if (!SEC.hostAllowed(req)) { log(`refused unknown host name "${req.headers.host}" from ${SEC.clientIP(req)}`); return send(res, 421, 'This address isn\u2019t allowed. If it\u2019s yours, add it to ALLOWED_HOSTS in the compose file.', 'text/plain; charset=utf-8'); }
+    const path0 = req.url.split('?')[0];
+    // App: "are you Lumenflix?" (no secrets; lets the app find this server on your Wi-Fi)
+    if (path0 === '/api/hello' && req.method === 'GET') return json(res, { app: 'lumenflix', id: devices.serverId(), name: store.get('settings').serverName, v: 1, https: httpsOn ? HTTPS_PORT : null, http: PORT });
+    // App: connect a phone with the house password or a one-time link from Settings
+    if (path0 === '/api/app/pair' && req.method === 'POST') return appPair(req, res);
+    // A connected phone carries its own device key instead of the password
+    const devTok = cookies(req).lf_dev || req.headers['x-lumenflix-device'];
+    const device = devTok ? devices.check(devTok) : null;
+    if (device) { device.lastIP = SEC.clientIP(req); req.device = device; }
     // 2. From outside your home network, a house password is required
-    if (!PASSWORD && SEC.isRemote(req)) return send(res, 403, 'Lumenflix is being reached from outside your home network, but no password is set. Add LUMENFLIX_PASSWORD to the compose file and redeploy.', 'text/plain; charset=utf-8');
+    if (!PASSWORD && !device && SEC.isRemote(req)) return send(res, 403, 'Lumenflix is being reached from outside your home network, but no password is set. Add LUMENFLIX_PASSWORD to the compose file and redeploy.', 'text/plain; charset=utf-8');
     // 3. The house password, with guessing protection
-    if (PASSWORD) {
+    if (PASSWORD && !device) {
       const who = SEC.clientIP(req), wait = pwThrottle.blocked(who) || (pwThrottle.lockdown && SEC.isRemote(req) ? 300 : 0);
       if (wait) { res.writeHead(429, { 'Retry-After': String(wait), 'Content-Type': 'text/plain; charset=utf-8' }); return res.end(`Too many wrong passwords. Try again in ${Math.ceil(wait / 60)} minute${wait > 60 ? 's' : ''}.`); }
       const a = String(req.headers.authorization || ''); const given = /^basic /i.test(a) ? Buffer.from(a.slice(6), 'base64').toString().split(':').slice(1).join(':') : null;
@@ -558,6 +605,7 @@ const server = http.createServer(async (req, res) => {
       }
       pwThrottle.ok(who);
     }
+    devices.learn(req);   // remember the addresses this server is reached on (for the app)
     // 4. Changes must come from Lumenflix's own pages
     if (!SEC.sameOrigin(req)) { log(`refused cross-site ${req.method} ${req.url} from ${req.headers.origin || req.headers.referer}`); return send(res, 403, 'Refused: this request came from another website.', 'text/plain; charset=utf-8'); }
     const u = new URL(req.url, 'http://x'); const pathname = decodeURIComponent(u.pathname);
@@ -599,6 +647,7 @@ function schedule() { clearInterval(scanTimer); const m = store.get('settings').
       // One port, both kinds of connection: https from browsers on your network, plain http from
       // relays such as UGREEN's remote links (…ugdocker.link), which add their own https in front.
       const tlsServer = https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, server.listeners('request')[0]);
+      try { certFp = new crypto.X509Certificate(fs.readFileSync(cert)).fingerprint256.replace(/:/g, '').toLowerCase(); } catch {}
       require('net').createServer((sock) => {
         sock.once('data', (buf) => { sock.pause(); sock.unshift(buf); (buf[0] === 0x16 ? tlsServer : server).emit('connection', sock); process.nextTick(() => sock.resume()); });
         sock.on('error', () => sock.destroy());

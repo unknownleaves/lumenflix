@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only the phone's own trusted certificates (no user-added ones). Plain http is allowed because a
+     home server without its secure port is reached over http; the app itself only ever uses plain http
+     for private home-network addresses, never for the internet. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

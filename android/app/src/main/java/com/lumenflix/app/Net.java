@@ -1,0 +1,130 @@
+package com.lumenflix.app;
+
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.InetAddress;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.cert.CertificateException;
+import java.security.cert.X509Certificate;
+import java.util.Locale;
+
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509TrustManager;
+
+/**
+ * Small HTTP helper. Rules:
+ *  - Public addresses (your UGREEN link) use Android's normal certificate checks, nothing special.
+ *  - Home addresses (192.168.x.x etc.) use the NAS's own self-signed certificate. Before pairing the app
+ *    remembers its fingerprint; after pairing it only talks to a server showing exactly that certificate.
+ */
+final class Net {
+    static final int MAX_BODY = 256 * 1024;
+
+    static final class Resp {
+        int code; String body = ""; String certFp = "";
+        JSONObject json() { try { return new JSONObject(body); } catch (Exception e) { return new JSONObject(); } }
+    }
+
+    static Resp get(String url, String token, String pin, int timeoutMs) throws IOException { return send("GET", url, null, token, pin, timeoutMs); }
+    static Resp post(String url, JSONObject body, String token, String pin, int timeoutMs) throws IOException { return send("POST", url, body, token, pin, timeoutMs); }
+
+    static HttpURLConnection open(String url, String token, String pin, int timeoutMs, String[] fpOut) throws IOException {
+        URL u = new URL(url);
+        String proto = u.getProtocol();
+        if (!proto.equals("https") && !(proto.equals("http") && isPrivateIp(u.getHost())))
+            throw new IOException("Refusing an unsafe address");
+        HttpURLConnection c = (HttpURLConnection) u.openConnection();
+        c.setInstanceFollowRedirects(false);
+        c.setConnectTimeout(timeoutMs);
+        c.setReadTimeout(Math.max(timeoutMs, 8000));
+        c.setUseCaches(false);
+        c.setRequestProperty("X-Lumenflix", "1");
+        c.setRequestProperty("Accept", "application/json");
+        c.setRequestProperty("User-Agent", "LumenflixApp/" + BuildConfig.VERSION_NAME);
+        if (token != null && !token.isEmpty()) c.setRequestProperty("X-Lumenflix-Device", token);
+        if (c instanceof HttpsURLConnection && isPrivateIp(u.getHost())) pinned((HttpsURLConnection) c, pin, fpOut);
+        return c;
+    }
+
+    private static Resp send(String method, String url, JSONObject body, String token, String pin, int timeoutMs) throws IOException {
+        String[] fp = { "" };
+        HttpURLConnection c = open(url, token, pin, timeoutMs, fp);
+        try {
+            c.setRequestMethod(method);
+            if (body != null) {
+                byte[] b = body.toString().getBytes(StandardCharsets.UTF_8);
+                c.setDoOutput(true);
+                c.setRequestProperty("Content-Type", "application/json");
+                c.setFixedLengthStreamingMode(b.length);
+                try (OutputStream o = c.getOutputStream()) { o.write(b); }
+            }
+            Resp r = new Resp();
+            r.code = c.getResponseCode();
+            InputStream in = r.code >= 400 ? c.getErrorStream() : c.getInputStream();
+            r.body = in == null ? "" : read(in);
+            r.certFp = fp[0];
+            return r;
+        } finally { c.disconnect(); }
+    }
+
+    private static String read(InputStream in) throws IOException {
+        try (InputStream i = in) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192]; int n;
+            while ((n = i.read(buf)) > 0) { out.write(buf, 0, n); if (out.size() > MAX_BODY) throw new IOException("Reply too big"); }
+            return out.toString("UTF-8");
+        }
+    }
+
+    /** Trust exactly one self-signed certificate on a home address (or record it the first time). */
+    private static void pinned(HttpsURLConnection c, final String pin, final String[] fpOut) throws IOException {
+        try {
+            TrustManager tm = new X509TrustManager() {
+                public void checkClientTrusted(X509Certificate[] chain, String a) throws CertificateException { throw new CertificateException("no"); }
+                public void checkServerTrusted(X509Certificate[] chain, String a) throws CertificateException {
+                    if (chain == null || chain.length == 0) throw new CertificateException("No certificate");
+                    String fp = fingerprint(chain[0].getEncoded());
+                    if (pin != null && !pin.isEmpty() && !pin.equals(fp)) throw new CertificateException("Certificate changed");
+                    fpOut[0] = fp;
+                }
+                public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
+            };
+            SSLContext ctx = SSLContext.getInstance("TLS");
+            ctx.init(null, new TrustManager[]{ tm }, null);
+            c.setSSLSocketFactory(ctx.getSocketFactory());
+            // The certificate is checked by fingerprint above; the name check only needs to see a home address.
+            c.setHostnameVerifier((host, session) -> isPrivateIp(host));
+        } catch (Exception e) { throw new IOException(e); }
+    }
+
+    static String fingerprint(byte[] der) {
+        try {
+            byte[] h = MessageDigest.getInstance("SHA-256").digest(der);
+            StringBuilder sb = new StringBuilder();
+            for (byte b : h) sb.append(String.format(Locale.US, "%02x", b));
+            return sb.toString();
+        } catch (Exception e) { return ""; }
+    }
+
+    /** Literal private IPv4 addresses only (no names, so DNS can't be used to trick the app). */
+    static boolean isPrivateIp(String host) {
+        if (host == null || !host.matches("\\d{1,3}(\\.\\d{1,3}){3}")) return false;
+        try {
+            InetAddress a = InetAddress.getByName(host);
+            return a.isSiteLocalAddress() && !a.isLoopbackAddress();
+        } catch (Exception e) { return false; }
+    }
+
+    static boolean isHomeUrl(String url) {
+        try { return isPrivateIp(new URL(url).getHost()); } catch (Exception e) { return false; }
+    }
+}

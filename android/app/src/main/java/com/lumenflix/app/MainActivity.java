@@ -1,0 +1,668 @@
+package com.lumenflix.app;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ContentValues;
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.Uri;
+import android.net.http.SslCertificate;
+import android.net.http.SslError;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.MediaStore;
+import android.text.InputType;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.inputmethod.EditorInfo;
+import android.webkit.CookieManager;
+import android.webkit.HttpAuthHandler;
+import android.webkit.PermissionRequest;
+import android.webkit.RenderProcessGoneDetail;
+import android.webkit.SslErrorHandler;
+import android.webkit.URLUtil;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+public class MainActivity extends Activity {
+    private static final int BG = Color.parseColor("#0C0C0E"), ACCENT = Color.parseColor("#F5B544"),
+        TEXT = Color.parseColor("#F2F2F2"), MUTED = Color.parseColor("#9A9AA2"), FIELD = Color.parseColor("#1C1C21");
+
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final ExecutorService bg = Executors.newCachedThreadPool();
+    private Config cfg;
+    private FrameLayout root;
+    private WebView web;
+    private String base = "";          // where Lumenflix is being reached right now
+    private View fullscreenView;
+    private WebChromeClient.CustomViewCallback fullscreenDone;
+    private ConnectivityManager.NetworkCallback netCb;
+    private boolean connecting;
+
+    // ---------------------------------------------------------------- lifecycle
+    @Override protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        cfg = new Config(this);
+        root = new FrameLayout(this);
+        root.setBackgroundColor(BG);
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            if (fullscreenView != null) { v.setPadding(0, 0, 0, 0); return insets; }
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets i = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+                v.setPadding(i.left, i.top, i.right, i.bottom);
+            } else {
+                v.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(), insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+            }
+            return insets;
+        });
+        setContentView(root);
+        watchNetwork();
+        Uri link = getIntent() == null ? null : getIntent().getData();
+        if (link != null && "lumenflix".equals(link.getScheme())) confirmLink(link);
+        else if (cfg.paired()) connect(null);
+        else findServer();
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        Uri link = intent.getData();
+        if (link != null && "lumenflix".equals(link.getScheme())) confirmLink(link);
+    }
+
+    @Override protected void onPause() { super.onPause(); if (web != null) web.onPause(); CookieManager.getInstance().flush(); }
+    @Override protected void onResume() { super.onResume(); if (web != null) web.onResume(); }
+
+    @Override protected void onDestroy() {
+        if (netCb != null) try { ((ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE)).unregisterNetworkCallback(netCb); } catch (Exception ignored) {}
+        if (web != null) web.destroy();
+        bg.shutdownNow();
+        super.onDestroy();
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override public void onBackPressed() {
+        if (fullscreenView != null) { exitFullscreen(); return; }
+        if (web != null && web.getParent() != null && web.canGoBack()) { web.goBack(); return; }
+        super.onBackPressed();
+    }
+
+    // ---------------------------------------------------------------- first-time setup screens
+    private void findServer() {
+        showWait("Looking for Lumenflix on your Wi-Fi…");
+        bg.execute(() -> {
+            Discovery.Found f = Discovery.scan(this, cfg.local, 8787, null);
+            ui.post(() -> { if (f != null) passwordScreen(f, null); else notFoundScreen(); });
+        });
+    }
+
+    private void passwordScreen(Discovery.Found f, String error) {
+        LinearLayout box = panel();
+        box.addView(title("Found " + f.name));
+        box.addView(body("On your Wi-Fi at " + f.ip + ". Type your Lumenflix password once and this phone stays signed in — at home and away."));
+        EditText pw = field("Lumenflix password", true);
+        box.addView(pw);
+        if (error != null) box.addView(errorText(error));
+        Button go = button("Sign in", true);
+        Runnable submit = () -> {
+            String p = pw.getText().toString();
+            if (p.isEmpty()) { pw.setError("Type your password"); return; }
+            pairLocal(f, p);
+        };
+        go.setOnClickListener(v -> submit.run());
+        pw.setOnEditorActionListener((v, a, e) -> { if (a == EditorInfo.IME_ACTION_GO || a == EditorInfo.IME_ACTION_DONE) { submit.run(); return true; } return false; });
+        box.addView(go);
+        Button other = button("Use a different address", false);
+        other.setOnClickListener(v -> manualScreen(null));
+        box.addView(other);
+        show(box);
+        pw.requestFocus();
+    }
+
+    private void notFoundScreen() {
+        LinearLayout box = panel();
+        box.addView(title("Lumenflix wasn’t found"));
+        box.addView(body(Discovery.onHomeNetwork(this)
+            ? "Make sure this phone is on your home Wi-Fi and Lumenflix is running on your NAS, then try again."
+            : "This phone isn’t on Wi-Fi. Connect to your home Wi-Fi and try again."));
+        box.addView(body("Away from home? Open Lumenflix in this phone’s web browser, go to Settings and tap “Connect the app on this phone”. That signs the app in without typing anything."));
+        Button again = button("Try again", true);
+        again.setOnClickListener(v -> findServer());
+        box.addView(again);
+        Button manual = button("Type the address instead", false);
+        manual.setOnClickListener(v -> manualScreen(null));
+        box.addView(manual);
+        show(box);
+    }
+
+    private void manualScreen(String error) {
+        LinearLayout box = panel();
+        box.addView(title("Sign in with an address"));
+        box.addView(body("The address you use in the browser, for example your UGREEN link (https://…ugdocker.link) or your NAS’s home address (192.168.…)."));
+        EditText addr = field("Address", false);
+        addr.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        box.addView(addr);
+        EditText pw = field("Lumenflix password", true);
+        box.addView(pw);
+        if (error != null) box.addView(errorText(error));
+        Button go = button("Sign in", true);
+        go.setOnClickListener(v -> {
+            String a = addr.getText().toString().trim(), p = pw.getText().toString();
+            if (a.isEmpty()) { addr.setError("Type the address"); return; }
+            if (p.isEmpty()) { pw.setError("Type your password"); return; }
+            pairManual(a, p);
+        });
+        box.addView(go);
+        Button back = button("Search my Wi-Fi again", false);
+        back.setOnClickListener(v -> findServer());
+        box.addView(back);
+        show(box);
+    }
+
+    private void offlineScreen(String why) {
+        LinearLayout box = panel();
+        box.addView(title("Can’t reach " + cfg.name));
+        box.addView(body(why));
+        Button again = button("Try again", true);
+        again.setOnClickListener(v -> connect(null));
+        box.addView(again);
+        Button out = button("Sign out of this app", false);
+        out.setOnClickListener(v -> new AlertDialog.Builder(this).setMessage("Sign this phone out of Lumenflix? You’ll need your password to sign in again.")
+            .setPositiveButton("Sign out", (d, w) -> { forget(); findServer(); }).setNegativeButton("Cancel", null).show());
+        box.addView(out);
+        show(box);
+    }
+
+    // ---------------------------------------------------------------- pairing
+    private void pairLocal(Discovery.Found f, String password) {
+        showWait("Signing in…");
+        bg.execute(() -> {
+            String url = f.https > 0 ? "https://" + f.ip + ":" + f.https : "http://" + f.ip + ":" + f.http;
+            JSONObject req = new JSONObject();
+            try { req.put("password", password); req.put("device", deviceName()); } catch (Exception ignored) {}
+            try {
+                Net.Resp r = Net.post(url + "/api/app/pair", req, null, null, 8000);
+                String err = finishPairing(r, f.id, f.ip, url);
+                ui.post(() -> { if (err == null) connect(null); else passwordScreen(f, err); });
+            } catch (Exception e) { ui.post(() -> passwordScreen(f, "Couldn’t connect: " + e.getMessage())); }
+        });
+    }
+
+    private void pairManual(String address, String password) {
+        showWait("Signing in…");
+        bg.execute(() -> {
+            String err;
+            try {
+                String a = address.replaceAll("/+$", "");
+                String url, ip = null; String id;
+                if (Net.isPrivateIp(a.replaceFirst("^https?://", "").replaceFirst(":.*$", ""))) {
+                    ip = a.replaceFirst("^https?://", "").replaceFirst(":.*$", "");
+                    Discovery.Found f = Discovery.hello(ip, 8787, null);
+                    if (f == null) throw new Exception("No Lumenflix server answered at " + ip);
+                    id = f.id;
+                    url = f.https > 0 ? "https://" + ip + ":" + f.https : "http://" + ip + ":" + f.http;
+                } else {
+                    if (a.startsWith("http://")) throw new Exception("Use the https:// address for signing in from outside your home");
+                    url = a.startsWith("https://") ? a : "https://" + a;
+                    Net.Resp h = Net.get(url + "/api/hello", null, null, 8000);
+                    JSONObject j = h.json();
+                    if (h.code != 200 || !"lumenflix".equals(j.optString("app"))) throw new Exception("That address doesn’t look like Lumenflix");
+                    id = j.optString("id");
+                }
+                JSONObject req = new JSONObject();
+                req.put("password", password); req.put("device", deviceName());
+                Net.Resp r = Net.post(url + "/api/app/pair", req, null, null, 10000);
+                err = finishPairing(r, id, ip, url);
+            } catch (Exception e) { err = e.getMessage() == null ? "Couldn’t connect" : e.getMessage(); }
+            final String fe = err;
+            ui.post(() -> { if (fe == null) connect(null); else manualScreen(fe); });
+        });
+    }
+
+    /** A lumenflix://pair link from Settings. Always confirm first, so a link from someone else can't silently swap your server. */
+    private void confirmLink(Uri link) {
+        if (!"pair".equals(link.getHost())) return;
+        String id = link.getQueryParameter("id"), code = link.getQueryParameter("code");
+        if (id == null || code == null || !code.matches("[A-Za-z0-9_-]{6,64}")) { Toast.makeText(this, "That link isn’t a Lumenflix link", Toast.LENGTH_LONG).show(); return; }
+        List<String> l = new ArrayList<>(), r = new ArrayList<>();
+        for (String s : Config.split(link.getQueryParameter("l"))) if (Net.isPrivateIp(s)) l.add(s);
+        for (String s : Config.split(link.getQueryParameter("r"))) if (s.startsWith("https://") && Uri.parse(s).getHost() != null) r.add(s);
+        String where = !r.isEmpty() ? Uri.parse(r.get(0)).getHost() : !l.isEmpty() ? l.get(0) : "";
+        if (where.isEmpty()) return;
+        String msg = cfg.paired() && !id.equals(cfg.serverId)
+            ? "This link is for a different Lumenflix server (" + where + "). Switch this app to it? Only do this if you made the link yourself."
+            : "Connect this app to Lumenflix at " + where + "?";
+        new AlertDialog.Builder(this).setTitle("Lumenflix").setMessage(msg)
+            .setPositiveButton("Connect", (d, w) -> pairLink(id, code, l, r, parseInt(link.getQueryParameter("hp"), 8443), parseInt(link.getQueryParameter("p"), 8787)))
+            .setNegativeButton("Cancel", null).show();
+    }
+
+    private void pairLink(String id, String code, List<String> local, List<String> remote, int hp, int p) {
+        showWait("Connecting…");
+        bg.execute(() -> {
+            String err = "Couldn’t reach your server. Make sure the link is less than 10 minutes old.";
+            List<String[]> tries = new ArrayList<>();   // {url, ip}
+            if (Discovery.onHomeNetwork(this)) for (String ip : local) { Discovery.Found f = Discovery.hello(ip, p, id); if (f != null) tries.add(new String[]{ f.https > 0 ? "https://" + ip + ":" + f.https : "http://" + ip + ":" + f.http, ip }); }
+            for (String u : remote) tries.add(new String[]{ u.replaceAll("/+$", ""), null });
+            for (String[] t : tries) {
+                try {
+                    JSONObject req = new JSONObject(); req.put("code", code); req.put("device", deviceName());
+                    Net.Resp r = Net.post(t[0] + "/api/app/pair", req, null, null, 10000);
+                    err = finishPairing(r, id, t[1], t[0]);
+                    if (err == null || r.code == 401 || r.code == 429) break;
+                } catch (Exception e) { /* try the next address */ }
+            }
+            final String fe = err;
+            ui.post(() -> {
+                if (fe == null) connect(null);
+                else { Toast.makeText(this, fe, Toast.LENGTH_LONG).show(); if (cfg.paired()) connect(null); else notFoundScreen(); }
+            });
+        });
+    }
+
+    /** Check the server's answer and remember it. Returns an error message, or null when signed in. */
+    private String finishPairing(Net.Resp r, String expectId, String ip, String url) {
+        JSONObject j = r.json();
+        if (r.code != 200) return j.optString("error", "Sign-in failed (" + r.code + ")");
+        String token = j.optString("token");
+        if (token.isEmpty()) return "The server didn’t answer properly";
+        if (expectId != null && !expectId.isEmpty() && !expectId.equals(j.optString("id"))) return "That isn’t the same Lumenflix server";
+        String cert = j.optString("cert");
+        // On a home address the certificate we actually saw must be the one the server says it has.
+        if (ip != null && url.startsWith("https://") && !cert.isEmpty() && !cert.equals(r.certFp)) return "Security check failed: the connection wasn’t private. Try again on your own Wi-Fi.";
+        if (!j.optString("id").equals(cfg.serverId)) cfg.clear();
+        cfg.serverId = j.optString("id");
+        cfg.name = j.optString("name", "Lumenflix");
+        if (cfg.name.isEmpty()) cfg.name = "Lumenflix";
+        cfg.certFp = cert.isEmpty() ? r.certFp : cert;
+        cfg.httpsPort = j.optInt("https", cfg.httpsPort);
+        cfg.httpPort = j.optInt("http", cfg.httpPort);
+        cfg.setToken(token);
+        readAddresses(j, ip, url);
+        cfg.save();
+        return null;
+    }
+
+    private void readAddresses(JSONObject j, String ip, String url) {
+        List<String> l = new ArrayList<>(), r = new ArrayList<>();
+        if (ip != null) l.add(ip); else if (url != null && url.startsWith("https://")) r.add(url);
+        JSONObject a = j.optJSONObject("addresses");
+        if (a != null) {
+            JSONArray la = a.optJSONArray("local"), ra = a.optJSONArray("remote");
+            for (int i = 0; la != null && i < la.length(); i++) l.add(la.optString(i));
+            for (int i = 0; ra != null && i < ra.length(); i++) r.add(ra.optString(i));
+        }
+        cfg.mergeAddresses(l, r);
+    }
+
+    // ---------------------------------------------------------------- connecting (home address when on Wi-Fi, otherwise your remote link)
+    private void connect(String path) {
+        if (connecting) return;
+        connecting = true;
+        if (web == null || web.getParent() == null) showWait("Opening " + cfg.name + "…");
+        bg.execute(() -> {
+            String found = null, why = "Check that this phone is online and your NAS is on.";
+            boolean signedOut = false;
+            List<String> tries = new ArrayList<>();
+            if (Discovery.onHomeNetwork(this)) for (String ip : cfg.local) {
+                Discovery.Found f = Discovery.hello(ip, cfg.httpPort, cfg.serverId);
+                if (f != null) tries.add(f.https > 0 ? "https://" + ip + ":" + f.https : "http://" + ip + ":" + f.http);
+            }
+            for (String u : cfg.remote) tries.add(u.replaceAll("/+$", ""));
+            if (tries.isEmpty() && cfg.remote.isEmpty()) why = "You’re away from home and no outside address is set up yet. In Lumenflix Settings (as an admin), add your remote address, or connect at home.";
+            for (String u : tries) {
+                try {
+                    Net.Resp r = Net.get(u + "/api/app/info", cfg.token(), cfg.certFp, 8000);
+                    if (r.code == 200) {
+                        JSONObject j = r.json();
+                        if (!cfg.serverId.equals(j.optString("id"))) continue;
+                        // A certificate change is only accepted when we heard it over a fully trusted (public https) connection.
+                        String cert = j.optString("cert");
+                        if (!cert.isEmpty() && !Net.isHomeUrl(u) && u.startsWith("https://")) cfg.certFp = cert;
+                        readAddresses(j, null, null);
+                        cfg.save();
+                        found = u; break;
+                    }
+                    if (r.code == 401) { signedOut = true; break; }
+                } catch (Exception e) { /* next address */ }
+            }
+            final String fu = found; final boolean out = signedOut; final String fw = why;
+            ui.post(() -> {
+                connecting = false;
+                if (fu != null) openWeb(fu, path);
+                else if (out) { forget(); Toast.makeText(this, "This phone was signed out of Lumenflix. Sign in again.", Toast.LENGTH_LONG).show(); findServer(); }
+                else offlineScreen(fw);
+            });
+        });
+    }
+
+    private void forget() {
+        cfg.clear();
+        CookieManager.getInstance().removeAllCookies(null);
+        CookieManager.getInstance().flush();
+        if (web != null) { web.clearCache(true); web.clearHistory(); web.loadUrl("about:blank"); }
+        base = "";
+    }
+
+    // ---------------------------------------------------------------- the Lumenflix window
+    private void openWeb(String url, String path) {
+        boolean secure = url.startsWith("https://");
+        CookieManager cm = CookieManager.getInstance();
+        cm.setAcceptCookie(true);
+        cm.setCookie(url, "lf_dev=" + cfg.token() + "; Path=/; Max-Age=315360000; HttpOnly; SameSite=Lax" + (secure ? "; Secure" : ""));
+        cm.flush();
+        if (web == null) web = makeWebView();
+        base = url;
+        if (web.getParent() == null) { root.removeAllViews(); root.addView(web, new FrameLayout.LayoutParams(-1, -1)); }
+        web.loadUrl(url + (path != null && path.startsWith("/") ? path : "/"));
+    }
+
+    private WebView makeWebView() {
+        WebView w = new WebView(this);
+        w.setBackgroundColor(BG);
+        WebSettings s = w.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setMediaPlaybackRequiresUserGesture(false);
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(false);
+        s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        s.setSupportMultipleWindows(false);
+        s.setJavaScriptCanOpenWindowsAutomatically(false);
+        s.setGeolocationEnabled(false);
+        s.setSafeBrowsingEnabled(true);
+        s.setUserAgentString(s.getUserAgentString() + " LumenflixApp/" + BuildConfig.VERSION_NAME);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(w, false);
+
+        w.setWebViewClient(new WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
+                Uri u = req.getUrl();
+                if ("lumenflix".equals(u.getScheme())) { confirmLink(u); return true; }
+                if (sameServer(u)) {
+                    if ("/app/signout".equals(u.getPath())) { signOut(); return true; }
+                    return false;
+                }
+                if ("https".equals(u.getScheme()) || "http".equals(u.getScheme())) {
+                    try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (Exception ignored) {}
+                }
+                return true;   // never load other websites inside the app
+            }
+
+            @Override public void onReceivedSslError(WebView v, SslErrorHandler h, SslError err) {
+                // Only your NAS's own certificate, on a home address, and only the exact one we paired with.
+                String fp = certFingerprint(err.getCertificate());
+                if (Net.isHomeUrl(err.getUrl()) && !cfg.certFp.isEmpty() && cfg.certFp.equals(fp)) h.proceed();
+                else { h.cancel(); if (Net.isHomeUrl(err.getUrl())) ui.post(() -> offlineScreen("Your NAS’s security certificate changed, so the app stopped for your safety. Connect once from outside your home (or sign out and in again) to accept the new one.")); }
+            }
+
+            @Override public void onReceivedHttpAuthRequest(WebView v, HttpAuthHandler h, String host, String realm) {
+                // The server asks for the house password only when this phone's sign-in is no longer valid.
+                h.cancel();
+                ui.post(() -> connect(null));
+            }
+
+            @Override public boolean onRenderProcessGone(WebView v, RenderProcessGoneDetail d) {
+                root.removeView(v); v.destroy(); web = null;
+                ui.post(() -> connect(null));
+                return true;
+            }
+        });
+
+        w.setWebChromeClient(new WebChromeClient() {
+            @Override public void onShowCustomView(View view, CustomViewCallback cb) {
+                if (fullscreenView != null) { cb.onCustomViewHidden(); return; }
+                fullscreenView = view; fullscreenDone = cb;
+                root.addView(view, new FrameLayout.LayoutParams(-1, -1));
+                root.setPadding(0, 0, 0, 0);
+                setBarsHidden(true);
+            }
+            @Override public void onHideCustomView() { exitFullscreen(); }
+            @Override public void onPermissionRequest(PermissionRequest r) { r.deny(); }   // no camera, microphone, etc.
+        });
+
+        w.setDownloadListener((url, ua, disposition, mime, length) -> {
+            Uri u = Uri.parse(url);
+            if (!sameServer(u)) return;
+            download(url, URLUtil.guessFileName(url, disposition, mime), mime);
+        });
+        return w;
+    }
+
+    private boolean sameServer(Uri u) {
+        if (base.isEmpty()) return false;
+        Uri b = Uri.parse(base);
+        return b.getScheme().equals(u.getScheme()) && b.getHost() != null && b.getHost().equalsIgnoreCase(u.getHost()) && b.getPort() == u.getPort();
+    }
+
+    private void exitFullscreen() {
+        if (fullscreenView == null) return;
+        root.removeView(fullscreenView);
+        fullscreenView = null;
+        if (fullscreenDone != null) fullscreenDone.onCustomViewHidden();
+        fullscreenDone = null;
+        setBarsHidden(false);
+        root.requestApplyInsets();
+    }
+
+    private void setBarsHidden(boolean hide) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController c = getWindow().getInsetsController();
+            if (c == null) return;
+            if (hide) { c.hide(WindowInsets.Type.systemBars()); c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE); }
+            else c.show(WindowInsets.Type.systemBars());
+        } else {
+            getWindow().getDecorView().setSystemUiVisibility(hide
+                ? View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                : View.SYSTEM_UI_FLAG_VISIBLE);
+        }
+    }
+
+    private void signOut() {
+        new AlertDialog.Builder(this).setMessage("Sign this phone out of Lumenflix? You’ll need your password to sign in again.")
+            .setPositiveButton("Sign out", (d, w) -> {
+                String b = base, t = cfg.token(), pin = cfg.certFp;
+                bg.execute(() -> { try { Net.post(b + "/api/app/signout", new JSONObject(), t, pin, 6000); } catch (Exception ignored) {} });
+                forget();
+                findServer();
+            }).setNegativeButton("Cancel", null).show();
+    }
+
+    // ---------------------------------------------------------------- switch between home and remote address when the network changes
+    private void watchNetwork() {
+        ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+        netCb = new ConnectivityManager.NetworkCallback() {
+            @Override public void onAvailable(Network n) { ui.removeCallbacks(recheck); ui.postDelayed(recheck, 2000); }
+            @Override public void onLost(Network n) { ui.removeCallbacks(recheck); ui.postDelayed(recheck, 2000); }
+        };
+        try { cm.registerDefaultNetworkCallback(netCb); } catch (Exception ignored) {}
+    }
+
+    private final Runnable recheck = () -> {
+        if (base.isEmpty() || web == null || web.getParent() == null || fullscreenView != null) return;
+        boolean home = Discovery.onHomeNetwork(this);
+        if (home != Net.isHomeUrl(base)) {
+            String path = null;
+            try { Uri u = Uri.parse(web.getUrl()); path = u.getEncodedPath() + (u.getEncodedQuery() != null ? "?" + u.getEncodedQuery() : ""); } catch (Exception ignored) {}
+            connect(path);
+        }
+    };
+
+    // ---------------------------------------------------------------- downloads (saved to your phone's Downloads folder)
+    private void download(String url, String fileName, String mime) {
+        Toast.makeText(this, "Downloading " + fileName + "…", Toast.LENGTH_SHORT).show();
+        final Context app = getApplicationContext();
+        final String token = cfg.token(), pin = cfg.certFp;
+        bg.execute(() -> {
+            String msg;
+            try {
+                HttpURLConnection c = Net.open(url, token, pin, 15000, new String[1]);
+                c.setReadTimeout(60000);
+                c.setRequestProperty("Accept", "*/*");
+                if (c.getResponseCode() != 200) throw new Exception("server said " + c.getResponseCode());
+                try (InputStream in = c.getInputStream(); OutputStream out = openDownload(app, fileName, mime)) {
+                    byte[] buf = new byte[256 * 1024]; int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                } finally { c.disconnect(); }
+                msg = "Saved " + fileName + " to Downloads";
+            } catch (Exception e) { msg = "Download failed: " + e.getMessage(); }
+            final String m = msg;
+            ui.post(() -> Toast.makeText(app, m, Toast.LENGTH_LONG).show());
+        });
+    }
+
+    private static OutputStream openDownload(Context c, String name, String mime) throws Exception {
+        if (Build.VERSION.SDK_INT >= 29) {
+            ContentValues v = new ContentValues();
+            v.put(MediaStore.Downloads.DISPLAY_NAME, name);
+            if (mime != null && !mime.isEmpty()) v.put(MediaStore.Downloads.MIME_TYPE, mime);
+            Uri u = c.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+            if (u == null) throw new Exception("couldn’t create the file");
+            return c.getContentResolver().openOutputStream(u);
+        }
+        File dir = c.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+        if (dir == null) throw new Exception("no storage");
+        return new FileOutputStream(new File(dir, name.replaceAll("[/\\\\]", "_")));
+    }
+
+    // ---------------------------------------------------------------- helpers
+    private static String certFingerprint(SslCertificate c) {
+        if (c == null) return "";
+        try {
+            if (Build.VERSION.SDK_INT >= 29 && c.getX509Certificate() != null) return Net.fingerprint(c.getX509Certificate().getEncoded());
+            byte[] der = SslCertificate.saveState(c).getByteArray("x509-certificate");
+            return der == null ? "" : Net.fingerprint(der);
+        } catch (Exception e) { return ""; }
+    }
+
+    private static String deviceName() {
+        String m = Build.MODEL == null ? "Android phone" : Build.MODEL;
+        return m.length() > 40 ? m.substring(0, 40) : m;
+    }
+
+    private static int parseInt(String s, int d) { try { return Integer.parseInt(s); } catch (Exception e) { return d; } }
+
+    private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+
+    private void show(View content) {
+        if (web != null && web.getParent() != null) root.removeView(web);
+        root.removeAllViews();
+        ScrollView sv = new ScrollView(this);
+        sv.setFillViewport(true);
+        sv.addView(content);
+        root.addView(sv, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    private void showWait(String text) {
+        LinearLayout box = panel();
+        ProgressBar pb = new ProgressBar(this);
+        pb.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(ACCENT));
+        box.addView(pb);
+        TextView t = body(text); t.setGravity(Gravity.CENTER);
+        box.addView(t);
+        show(box);
+    }
+
+    private LinearLayout panel() {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        l.setGravity(Gravity.CENTER);
+        l.setPadding(dp(28), dp(40), dp(28), dp(40));
+        l.setLayoutParams(new ViewGroup.LayoutParams(-1, -1));
+        TextView brand = new TextView(this);
+        brand.setText("LUMENFLIX");
+        brand.setTextColor(ACCENT);
+        brand.setTextSize(15);
+        brand.setLetterSpacing(0.25f);
+        brand.setTypeface(Typeface.DEFAULT_BOLD);
+        brand.setGravity(Gravity.CENTER);
+        brand.setPadding(0, 0, 0, dp(28));
+        l.addView(brand);
+        return l;
+    }
+
+    private TextView title(String s) {
+        TextView t = new TextView(this);
+        t.setText(s); t.setTextColor(TEXT); t.setTextSize(24); t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setGravity(Gravity.CENTER); t.setPadding(0, 0, 0, dp(12));
+        return t;
+    }
+
+    private TextView body(String s) {
+        TextView t = new TextView(this);
+        t.setText(s); t.setTextColor(MUTED); t.setTextSize(15); t.setLineSpacing(0, 1.25f);
+        t.setGravity(Gravity.CENTER); t.setPadding(0, dp(6), 0, dp(10));
+        t.setMaxWidth(dp(420));
+        return t;
+    }
+
+    private TextView errorText(String s) {
+        TextView t = body(s); t.setTextColor(Color.parseColor("#FF8A80"));
+        return t;
+    }
+
+    private EditText field(String hint, boolean password) {
+        EditText e = new EditText(this);
+        e.setHint(hint); e.setHintTextColor(MUTED); e.setTextColor(TEXT); e.setTextSize(17);
+        e.setSingleLine(true);
+        e.setInputType(password ? InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD : InputType.TYPE_CLASS_TEXT);
+        e.setImeOptions(password ? EditorInfo.IME_ACTION_GO : EditorInfo.IME_ACTION_NEXT);
+        if (password) e.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_YES);
+        GradientDrawable g = new GradientDrawable(); g.setColor(FIELD); g.setCornerRadius(dp(10));
+        e.setBackground(g);
+        e.setPadding(dp(16), dp(14), dp(16), dp(14));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = dp(10);
+        e.setLayoutParams(lp);
+        return e;
+    }
+
+    private Button button(String text, boolean primary) {
+        Button b = new Button(this);
+        b.setText(text); b.setAllCaps(false); b.setTextSize(16);
+        b.setTextColor(primary ? Color.BLACK : TEXT);
+        GradientDrawable g = new GradientDrawable(); g.setCornerRadius(dp(10));
+        g.setColor(primary ? ACCENT : Color.TRANSPARENT);
+        if (!primary) g.setStroke(dp(1), Color.parseColor("#3A3A42"));
+        b.setBackground(g);
+        b.setStateListAnimator(null);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(52));
+        lp.topMargin = dp(14);
+        b.setLayoutParams(lp);
+        return b;
+    }
+}

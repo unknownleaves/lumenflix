@@ -1,0 +1,46 @@
+// Lumenflix for Android: a small, dependency-free app around your own Lumenflix server.
+plugins {
+    id 'com.android.application'
+}
+
+def ks = System.getenv('LF_KEYSTORE')
+
+android {
+    namespace 'com.lumenflix.app'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.lumenflix.app'
+        minSdk 26
+        targetSdk 35
+        versionCode((System.getenv('VERSION_CODE') ?: '1') as int)
+        versionName(System.getenv('VERSION_NAME') ?: '1.0')
+    }
+
+    signingConfigs {
+        release {
+            if (ks) {
+                storeFile file(ks)
+                storePassword System.getenv('LF_KEYSTORE_PASSWORD')
+                keyAlias 'lumenflix'
+                keyPassword System.getenv('LF_KEYSTORE_PASSWORD')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            // Signed with your own key when it's set up in GitHub (so updates install over the old app);
+            // otherwise with a temporary key (updates then need the old app removed first).
+            signingConfig ks ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    buildFeatures { buildConfig true }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

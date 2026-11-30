@@ -83,6 +83,7 @@ You need a UGREEN NAS that runs **UGOS Pro** (the DXP series). GitHub builds the
 - **TV:** open the TV's web browser and go to the address above. Arrow keys on the remote move between items, and OK/Enter selects. You can also cast from your phone.
 - **Phone or tablet:** open the address, then use *Add to Home Screen* so it opens like an app.
 - **UGREEN remote links (`…ugdocker.link`):** UGREEN can give a container a web link that works from anywhere, already secure (https). Use the link for port **8787**, e.g. `app-8787-yourname.us14.ugdocker.link`. Because it's already https, VR headsets and phone motion work through it without the certificate warning. The port 8443 link works too. These links reach Lumenflix from the internet, so set `LUMENFLIX_PASSWORD` when you use them.
+- **Android app:** download [Lumenflix.apk](https://github.com/unknownleaves/lumenflix/releases/latest/download/Lumenflix.apk) on your phone and install it (allow your browser to install apps when Android asks). Open it on your home Wi-Fi: it finds your NAS by itself and asks only for your Lumenflix password, once. After that it opens straight to Lumenflix, using the fast home address on Wi-Fi and your UGREEN link everywhere else, switching by itself. Away from home for the first sign-in? Open Lumenflix in the phone's browser, go to **Settings → Connect the app on this phone**, and tap the link. Admins can see and sign out connected phones in Settings.
 - **Away from home:** don't expose port 8787 to the internet. The safe way is a VPN to your home network, such as UGREEN's own remote access, Tailscale or WireGuard. Whatever you use, set `LUMENFLIX_PASSWORD` (see *Security*).
 
 ---
@@ -146,6 +147,8 @@ Lumenflix is built to be safe to reach through a remote link, as long as you set
 - **Updates:** the image is rebuilt every week with the latest Alpine, Node and ffmpeg security fixes. Every GitHub action in the build is pinned to an exact commit.
 
 **If the container won't start after adding the hardening lines** (some older Docker versions), remove `read_only: true` first and tell whoever maintains your setup.
+
+**The Android app** stores no password. Signing in gives the phone its own random key, kept encrypted by Android's hardware keystore; the server stores only a fingerprint of it, so a copy of the server's files can't be used to sign in. Each phone can be signed out from Settings. At home the app only accepts your NAS's own certificate (pinned when you sign in); away it uses normal https checks. It never loads other websites inside the app, asks for no camera, location or contacts access, and is excluded from phone backups. One-time connect links expire after 10 minutes and work once; the app always asks before using one.
 
 ## Without Docker
 
