@@ -351,6 +351,7 @@ public class MainActivity extends Activity {
                     if (r.code == 200) {
                         JSONObject j = r.json();
                         if (!cfg.serverId.equals(j.optString("id"))) continue;
+                        if (j.has("inApp") && !j.optBoolean("inApp")) { signedOut = true; break; }   // the server no longer knows this phone
                         // A certificate change is only accepted when we heard it over a fully trusted (public https) connection.
                         String cert = j.optString("cert");
                         if (!cert.isEmpty() && !Net.isHomeUrl(u) && u.startsWith("https://")) cfg.certFp = cert;
@@ -358,7 +359,7 @@ public class MainActivity extends Activity {
                         cfg.save();
                         found = u; break;
                     }
-                    if (r.code == 401) { signedOut = true; break; }
+                    if (r.code == 401 && r.askedPassword) { signedOut = true; break; }   // only the house-password prompt means "signed out"
                 } catch (Exception e) { /* next address */ }
             }
             final String fu = found; final boolean out = signedOut; final String fw = why;

@@ -563,7 +563,7 @@ async function appPair(req, res) {
   send(res, 200, JSON.stringify({ token, ...appInfo() }), 'application/json; charset=utf-8', { 'Set-Cookie': `lf_dev=${token}; ${SEC.cookieFlags(req).replace('Max-Age=31536000', 'Max-Age=315360000')}` });
 }
 const appInfo = () => ({ id: devices.serverId(), name: store.get('settings').serverName, addresses: devices.addresses(), https: httpsOn ? HTTPS_PORT : null, http: PORT, cert: certFp });
-route('GET', '/api/app/info', (req, res) => json(res, { ...appInfo(), download: APP_URL, inApp: !!req.device }));
+route('GET', '/api/app/info', (req, res) => json(res, { ...appInfo(), download: APP_URL, inApp: !!req.device }), { open: true });   // the app checks this before a profile is picked
 route('POST', '/api/app/code', (req, res, { profile }) => {
   if (profile.kids) return fail(res, 403, 'Ask a grown-up to connect the app.');
   const code = devices.newCode(); const i = appInfo();

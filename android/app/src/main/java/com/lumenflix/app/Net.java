@@ -30,7 +30,7 @@ final class Net {
     static final int MAX_BODY = 256 * 1024;
 
     static final class Resp {
-        int code; String body = ""; String certFp = "";
+        int code; String body = ""; String certFp = ""; boolean askedPassword;
         JSONObject json() { try { return new JSONObject(body); } catch (Exception e) { return new JSONObject(); } }
     }
 
@@ -69,6 +69,7 @@ final class Net {
             }
             Resp r = new Resp();
             r.code = c.getResponseCode();
+            r.askedPassword = c.getHeaderField("WWW-Authenticate") != null;
             InputStream in = r.code >= 400 ? c.getErrorStream() : c.getInputStream();
             r.body = in == null ? "" : read(in);
             r.certFp = fp[0];
