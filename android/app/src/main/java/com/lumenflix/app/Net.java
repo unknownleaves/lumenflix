@@ -30,9 +30,16 @@ final class Net {
     static final int MAX_BODY = 256 * 1024;
 
     static final class Resp {
-        int code; String body = ""; String certFp = ""; boolean askedPassword;
+        int code; String body = ""; String certFp = ""; boolean askedPassword; String location = "", type = "";
+        /** True when this looks like a Lumenflix reply (JSON), not a relay's own page or redirect. */
+        boolean isJson() { return type.contains("json"); }
+        String describe() { return code >= 300 && code < 400 ? "was sent to " + hostOf(location) : code == 200 ? "got a web page instead" : "answered " + code; }
         JSONObject json() { try { return new JSONObject(body); } catch (Exception e) { return new JSONObject(); } }
     }
+
+    static volatile String userAgent = "LumenflixApp/" + BuildConfig.VERSION_NAME;
+
+    static String hostOf(String url) { try { return new URL(url).getHost(); } catch (Exception e) { return "another page"; } }
 
     static Resp get(String url, String token, String pin, int timeoutMs) throws IOException { return send("GET", url, null, token, pin, timeoutMs); }
     static Resp post(String url, JSONObject body, String token, String pin, int timeoutMs) throws IOException { return send("POST", url, body, token, pin, timeoutMs); }
@@ -49,13 +56,33 @@ final class Net {
         c.setUseCaches(false);
         c.setRequestProperty("X-Lumenflix", "1");
         c.setRequestProperty("Accept", "application/json");
-        c.setRequestProperty("User-Agent", "LumenflixApp/" + BuildConfig.VERSION_NAME);
+        c.setRequestProperty("User-Agent", userAgent);
+        if (!isPrivateIp(u.getHost())) {
+            // Share the in-app browser's cookies with your remote link, so a relay sign-in (e.g. UGREEN's) counts for the app too.
+            try { String ck = android.webkit.CookieManager.getInstance().getCookie(url); if (ck != null && !ck.isEmpty()) c.setRequestProperty("Cookie", ck); } catch (Exception ignored) {}
+        }
         if (token != null && !token.isEmpty()) c.setRequestProperty("X-Lumenflix-Device", token);
         if (c instanceof HttpsURLConnection && isPrivateIp(u.getHost())) pinned((HttpsURLConnection) c, pin, fpOut);
         return c;
     }
 
     private static Resp send(String method, String url, JSONObject body, String token, String pin, int timeoutMs) throws IOException {
+        // Follow a few redirects, but only within the same address (a relay setting a cookie, for example).
+        Resp r = null;
+        for (int hop = 0; hop < 4; hop++) {
+            r = send1(method, url, body, token, pin, timeoutMs);
+            if (r.code < 300 || r.code >= 400 || r.location.isEmpty()) return r;
+            String next;
+            try { next = new URL(new URL(url), r.location).toString(); } catch (Exception e) { return r; }
+            r.location = next;
+            if (!hostOf(next).equalsIgnoreCase(hostOf(url)) || !next.startsWith(url.substring(0, url.indexOf(':')))) return r;
+            if (!"GET".equals(method)) return r;
+            url = next;
+        }
+        return r;
+    }
+
+    private static Resp send1(String method, String url, JSONObject body, String token, String pin, int timeoutMs) throws IOException {
         String[] fp = { "" };
         HttpURLConnection c = open(url, token, pin, timeoutMs, fp);
         try {
@@ -70,6 +97,12 @@ final class Net {
             Resp r = new Resp();
             r.code = c.getResponseCode();
             r.askedPassword = c.getHeaderField("WWW-Authenticate") != null;
+            r.location = c.getHeaderField("Location") == null ? "" : c.getHeaderField("Location");
+            r.type = c.getContentType() == null ? "" : c.getContentType().toLowerCase(Locale.US);
+            if (!isPrivateIp(c.getURL().getHost())) {
+                java.util.List<String> sc = c.getHeaderFields().get("Set-Cookie");
+                if (sc != null) try { for (String v : sc) android.webkit.CookieManager.getInstance().setCookie(url, v); } catch (Exception ignored) {}
+            }
             InputStream in = r.code >= 400 ? c.getErrorStream() : c.getInputStream();
             r.body = in == null ? "" : read(in);
             r.certFp = fp[0];

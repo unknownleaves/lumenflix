@@ -74,11 +74,16 @@ public class MainActivity extends Activity {
     private WebChromeClient.CustomViewCallback fullscreenDone;
     private ConnectivityManager.NetworkCallback netCb;
     private boolean connecting;
+    private String relayHost = null;   // while signing in through a relay's own page (e.g. UGREEN's), its host
+    private Runnable relayDone;
+    private int relayTries;
+    private String lastAddress = "";
 
     // ---------------------------------------------------------------- lifecycle
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         cfg = new Config(this);
+        try { Net.userAgent = WebSettings.getDefaultUserAgent(this) + " LumenflixApp/" + BuildConfig.VERSION_NAME; } catch (Exception ignored) {}
         root = new FrameLayout(this);
         root.setBackgroundColor(BG);
         root.setOnApplyWindowInsetsListener((v, insets) -> {
@@ -173,11 +178,13 @@ public class MainActivity extends Activity {
     }
 
     private void manualScreen(String error) {
+        relayTries = 0;
         LinearLayout box = panel();
         box.addView(title("Sign in with an address"));
         box.addView(body("The address you use in the browser, for example your UGREEN link (https://…ugdocker.link) or your NAS’s home address (192.168.…)."));
         EditText addr = field("Address", false);
         addr.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        addr.setText(lastAddress);
         box.addView(addr);
         EditText pw = field("Lumenflix password", true);
         box.addView(withEye(pw));
@@ -187,6 +194,7 @@ public class MainActivity extends Activity {
             String a = addr.getText().toString().trim(), p = pw.getText().toString();
             if (a.isEmpty()) { addr.setError("Type the address"); return; }
             if (p.isEmpty()) { pw.setError("Type your password"); return; }
+            lastAddress = a;
             pairManual(a, p);
         });
         box.addView(go);
@@ -243,7 +251,16 @@ public class MainActivity extends Activity {
                     url = a.startsWith("https://") ? a : "https://" + a;
                     Net.Resp h = Net.get(url + "/api/hello", null, null, 8000);
                     JSONObject j = h.json();
-                    if (h.code != 200 || !"lumenflix".equals(j.optString("app"))) throw new Exception("That address doesn’t look like Lumenflix");
+                    if (h.code != 200 || !"lumenflix".equals(j.optString("app"))) {
+                        if (!h.isJson() && relayTries < 2) {
+                            // The link's own service wants a browser first: show it, then carry on by ourselves.
+                            relayTries++;
+                            final String fu = url;
+                            ui.post(() -> relayLogin(fu, () -> pairManual(address, password)));
+                            return;
+                        }
+                        throw new Exception("That address " + h.describe() + ", not Lumenflix. Check the address, or open it in your browser to see what it shows.");
+                    }
                     id = j.optString("id");
                 }
                 JSONObject req = new JSONObject();
@@ -338,7 +355,7 @@ public class MainActivity extends Activity {
         connecting = true;
         if (web == null || web.getParent() == null) showWait("Opening " + cfg.name + "…");
         bg.execute(() -> {
-            String found = null, why = "Check that this phone is online and your NAS is on.";
+            String found = null, why = "Check that this phone is online and your NAS is on.", relay = null;
             boolean signedOut = false;
             List<String> tries = new ArrayList<>();
             if (Discovery.onHomeNetwork(this)) for (String ip : cfg.local) {
@@ -361,13 +378,15 @@ public class MainActivity extends Activity {
                         cfg.save();
                         found = u; break;
                     }
-                    if (r.code == 401 && r.askedPassword) { signedOut = true; break; }   // only the house-password prompt means "signed out"
+                    if (r.code == 401 && r.askedPassword) { signedOut = true; break; }
+                    if (!r.isJson() && !Net.isHomeUrl(u) && relay == null) relay = u;   // the link's own service wants a browser sign-in first   // only the house-password prompt means "signed out"
                 } catch (Exception e) { /* next address */ }
             }
-            final String fu = found; final boolean out = signedOut; final String fw = why;
+            final String fu = found; final boolean out = signedOut; final String fw = why, fr = relay;
             ui.post(() -> {
                 connecting = false;
-                if (fu != null) openWeb(fu, path);
+                if (fu != null) { relayTries = 0; openWeb(fu, path); }
+                else if (fr != null && relayTries < 2) { relayTries++; relayLogin(fr, () -> connect(path)); }
                 else if (out) { forget(); Toast.makeText(this, "This phone was signed out of Lumenflix. Sign in again.", Toast.LENGTH_LONG).show(); findServer(); }
                 else offlineScreen(fw);
             });
@@ -382,6 +401,46 @@ public class MainActivity extends Activity {
         base = "";
     }
 
+    // ---------------------------------------------------------------- signing in through a relay's own page
+    /** Shows the link in the app's browser so its service (for example UGREEN's) can do its own sign-in; when Lumenflix answers, carry on. */
+    private void relayLogin(String url, Runnable done) {
+        relayHost = Net.hostOf(url);
+        relayDone = done;
+        if (web == null) web = makeWebView();
+        base = "";
+        if (web.getParent() != null) ((ViewGroup) web.getParent()).removeView(web);
+        root.removeAllViews();
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        TextView bar = body("Your link’s service is checking this phone. Sign in to it if asked; the app carries on by itself.");
+        bar.setTextSize(13); bar.setPadding(dp(16), dp(10), dp(16), dp(10));
+        col.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+        col.addView(web, new LinearLayout.LayoutParams(-1, 0, 1f));
+        Button cancel = button("Cancel", false);
+        cancel.setOnClickListener(v -> { relayHost = null; relayDone = null; web.loadUrl("about:blank"); if (cfg.paired()) offlineScreen("Sign-in was cancelled."); else manualScreen(null); });
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-1, dp(48)); clp.setMargins(dp(16), dp(6), dp(16), dp(10));
+        col.addView(cancel, clp);
+        root.addView(col, new FrameLayout.LayoutParams(-1, -1));
+        web.loadUrl(url + "/api/hello");
+    }
+
+    private void relayPageLoaded(String pageUrl) {
+        if (relayHost == null || !relayHost.equalsIgnoreCase(Net.hostOf(pageUrl))) return;
+        final String host = relayHost;
+        bg.execute(() -> {
+            boolean ok = false;
+            try { Net.Resp r = Net.get("https://" + host + "/api/hello", null, null, 8000); ok = r.code == 200 && "lumenflix".equals(r.json().optString("app")); } catch (Exception ignored) {}
+            if (!ok) return;
+            ui.post(() -> {
+                if (relayHost == null) return;
+                Runnable d = relayDone; relayHost = null; relayDone = null;
+                if (web.getParent() != null) ((ViewGroup) web.getParent()).removeView(web);
+                web.loadUrl("about:blank");
+                if (d != null) d.run();
+            });
+        });
+    }
+
     // ---------------------------------------------------------------- the Lumenflix window
     private void openWeb(String url, String path) {
         boolean secure = url.startsWith("https://");
@@ -391,6 +450,7 @@ public class MainActivity extends Activity {
         cm.flush();
         if (web == null) web = makeWebView();
         base = url;
+        if (web.getParent() != null && web.getParent() != root) ((ViewGroup) web.getParent()).removeView(web);
         if (web.getParent() == null) { root.removeAllViews(); root.addView(web, new FrameLayout.LayoutParams(-1, -1)); }
         web.loadUrl(url + (path != null && path.startsWith("/") ? path : "/"));
     }
@@ -416,6 +476,7 @@ public class MainActivity extends Activity {
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
                 Uri u = req.getUrl();
                 if ("lumenflix".equals(u.getScheme())) { confirmLink(u); return true; }
+                if (relayHost != null) return !"https".equals(u.getScheme());   // relay sign-in pages: secure pages only
                 if (sameServer(u)) {
                     if ("/app/signout".equals(u.getPath())) { signOut(); return true; }
                     return false;
@@ -439,8 +500,10 @@ public class MainActivity extends Activity {
                 ui.post(() -> connect(null));
             }
 
+            @Override public void onPageFinished(WebView v, String url) { if (relayHost != null) relayPageLoaded(url); }
+
             @Override public void onReceivedHttpError(WebView v, WebResourceRequest req, android.webkit.WebResourceResponse resp) {
-                if (req.isForMainFrame() && resp.getStatusCode() == 401) ui.post(() -> connect(null));
+                if (relayHost == null && req.isForMainFrame() && resp.getStatusCode() == 401) ui.post(() -> connect(null));
             }
 
             @Override public boolean onRenderProcessGone(WebView v, RenderProcessGoneDetail d) {
@@ -586,7 +649,7 @@ public class MainActivity extends Activity {
     private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
 
     private void show(View content) {
-        if (web != null && web.getParent() != null) root.removeView(web);
+        if (web != null && web.getParent() != null) ((ViewGroup) web.getParent()).removeView(web);
         root.removeAllViews();
         ScrollView sv = new ScrollView(this);
         sv.setFillViewport(true);
