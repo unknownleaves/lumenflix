@@ -78,6 +78,7 @@ public class MainActivity extends Activity {
     private Runnable relayDone;
     private int relayTries;
     private String lastAddress = "";
+    private TextView relayBar;
     private long lastFailover;
     private WebCall webCall;
 
@@ -423,7 +424,10 @@ public class MainActivity extends Activity {
         root.removeAllViews();
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        TextView bar = body("Your link’s service is checking this phone. Sign in to it if asked; the app carries on by itself.");
+        TextView bar = body("Opening " + relayHost + "… If your link’s service asks you to sign in, do it here; the app carries on by itself.");
+        relayBar = bar;
+        final String watching = relayHost;
+        ui.postDelayed(() -> { if (watching.equals(relayHost) && relayBar != null) relayStatus("Still waiting: " + watching + " isn’t answering this phone. Try opening the same link in Chrome on this phone. If it doesn’t open there either, the link is blocked on this network."); }, 20000);
         bar.setTextSize(13); bar.setPadding(dp(16), dp(10), dp(16), dp(10));
         col.addView(bar, new LinearLayout.LayoutParams(-1, -2));
         col.addView(web, new LinearLayout.LayoutParams(-1, 0, 1f));
@@ -436,6 +440,12 @@ public class MainActivity extends Activity {
         web.loadUrl(url + "/");
     }
 
+    private void relayStatus(String msg) {
+        if (relayBar == null) return;
+        relayBar.setText(msg);
+        relayBar.setTextColor(Color.parseColor("#FF8A80"));
+    }
+
     private void relayPageLoaded(String pageUrl) {
         if (relayHost == null || !relayHost.equalsIgnoreCase(Net.hostOf(pageUrl))) return;
         final String host = relayHost;
@@ -445,7 +455,7 @@ public class MainActivity extends Activity {
             if (!ok) return;
             ui.post(() -> {
                 if (relayHost == null) return;
-                Runnable d = relayDone; relayHost = null; relayDone = null;
+                Runnable d = relayDone; relayHost = null; relayDone = null; relayBar = null;
                 if (web.getParent() != null) ((ViewGroup) web.getParent()).removeView(web);
                 web.loadUrl("about:blank");
                 if (d != null) d.run();
@@ -503,6 +513,7 @@ public class MainActivity extends Activity {
             @Override public void onReceivedSslError(WebView v, SslErrorHandler h, SslError err) {
                 // Only your NAS's own certificate, on a home address, and only the exact one we paired with.
                 String fp = certFingerprint(err.getCertificate());
+                if (relayHost != null && !Net.isHomeUrl(err.getUrl())) { h.cancel(); relayStatus("The link’s security certificate wasn’t accepted (error " + err.getPrimaryError() + "). For your safety the app won’t continue."); return; }
                 if (Net.isHomeUrl(err.getUrl()) && !cfg.certFp.isEmpty() && cfg.certFp.equals(fp)) h.proceed();
                 else { h.cancel(); if (Net.isHomeUrl(err.getUrl())) ui.post(() -> offlineScreen("Your NAS’s security certificate changed, so the app stopped for your safety. Connect once from outside your home (or sign out and in again) to accept the new one.")); }
             }
@@ -514,6 +525,7 @@ public class MainActivity extends Activity {
             }
 
             @Override public void onReceivedError(WebView v, WebResourceRequest req, android.webkit.WebResourceError err) {
+                if (relayHost != null && req.isForMainFrame()) { relayStatus("Couldn’t open " + req.getUrl().getHost() + ": " + err.getDescription() + " (" + err.getErrorCode() + ")"); return; }
                 // The page couldn't load at all (you left home, the link dropped...): try the other way in.
                 if (relayHost == null && req.isForMainFrame() && sameServer(req.getUrl())) {
                     final String path = req.getUrl().getEncodedPath();
@@ -527,6 +539,7 @@ public class MainActivity extends Activity {
             @Override public void onPageFinished(WebView v, String url) { if (relayHost != null) relayPageLoaded(url); }
 
             @Override public void onReceivedHttpError(WebView v, WebResourceRequest req, android.webkit.WebResourceResponse resp) {
+                if (relayHost != null && req.isForMainFrame() && resp.getStatusCode() >= 400 && resp.getStatusCode() != 401) relayStatus(req.getUrl().getHost() + " answered with error " + resp.getStatusCode() + " " + resp.getReasonPhrase());
                 if (relayHost == null && req.isForMainFrame() && resp.getStatusCode() == 401) ui.post(() -> connect(null));
             }
 
