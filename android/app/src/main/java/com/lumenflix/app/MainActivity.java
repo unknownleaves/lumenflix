@@ -79,11 +79,13 @@ public class MainActivity extends Activity {
     private int relayTries;
     private String lastAddress = "";
     private long lastFailover;
+    private WebCall webCall;
 
     // ---------------------------------------------------------------- lifecycle
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         cfg = new Config(this);
+        webCall = new WebCall(this, ui);
         try { Net.userAgent = WebSettings.getDefaultUserAgent(this) + " LumenflixApp/" + BuildConfig.VERSION_NAME; } catch (Exception ignored) {}
         root = new FrameLayout(this);
         root.setBackgroundColor(BG);
@@ -117,6 +119,7 @@ public class MainActivity extends Activity {
     @Override protected void onDestroy() {
         if (netCb != null) try { ((ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE)).unregisterNetworkCallback(netCb); } catch (Exception ignored) {}
         if (web != null) web.destroy();
+        webCall.destroy();
         bg.shutdownNow();
         super.onDestroy();
     }
@@ -219,6 +222,13 @@ public class MainActivity extends Activity {
         show(box);
     }
 
+    /** Home addresses: direct. Remote links: through the in-app browser, which relay services accept. Background thread only. */
+    private Net.Resp call(String method, String url, JSONObject body, String token, String pin, int timeoutMs) throws java.io.IOException {
+        if (Net.isHomeUrl(url)) return "GET".equals(method) ? Net.get(url, token, pin, timeoutMs) : Net.post(url, body, token, pin, timeoutMs);
+        if (!url.startsWith("https://")) throw new java.io.IOException("Refusing an unsafe address");
+        return webCall.call(method, url, body, token, timeoutMs + 4000);
+    }
+
     // ---------------------------------------------------------------- pairing
     private void pairLocal(Discovery.Found f, String password) {
         showWait("Signing in…");
@@ -250,10 +260,10 @@ public class MainActivity extends Activity {
                 } else {
                     if (a.startsWith("http://")) throw new Exception("Use the https:// address for signing in from outside your home");
                     url = a.startsWith("https://") ? a : "https://" + a;
-                    Net.Resp h = Net.get(url + "/api/hello", null, null, 8000);
+                    Net.Resp h = call("GET", url + "/api/hello", null, null, null, 8000);
                     JSONObject j = h.json();
                     if (h.code != 200 || !"lumenflix".equals(j.optString("app"))) {
-                        if (!h.isJson() && relayTries < 2) {
+                        if (h.needsBrowser() && relayTries < 2) {
                             // The link's own service wants a browser first: show it, then carry on by ourselves.
                             relayTries++;
                             final String fu = url;
@@ -266,7 +276,7 @@ public class MainActivity extends Activity {
                 }
                 JSONObject req = new JSONObject();
                 req.put("password", password); req.put("device", deviceName());
-                Net.Resp r = Net.post(url + "/api/app/pair", req, null, null, 10000);
+                Net.Resp r = call("POST", url + "/api/app/pair", req, null, null, 10000);
                 err = finishPairing(r, id, ip, url);
             } catch (Exception e) { err = e.getMessage() == null ? "Couldn’t connect" : e.getMessage(); }
             final String fe = err;
@@ -302,7 +312,7 @@ public class MainActivity extends Activity {
             for (String[] t : tries) {
                 try {
                     JSONObject req = new JSONObject(); req.put("code", code); req.put("device", deviceName());
-                    Net.Resp r = Net.post(t[0] + "/api/app/pair", req, null, null, 10000);
+                    Net.Resp r = call("POST", t[0] + "/api/app/pair", req, null, null, 10000);
                     err = finishPairing(r, id, t[1], t[0]);
                     if (err == null || r.code == 401 || r.code == 429) break;
                 } catch (Exception e) { /* try the next address */ }
@@ -367,7 +377,7 @@ public class MainActivity extends Activity {
             if (tries.isEmpty() && cfg.remote.isEmpty()) why = "You’re away from home and no outside address is set up yet. In Lumenflix Settings (as an admin), add your remote address, or connect at home.";
             for (String u : tries) {
                 try {
-                    Net.Resp r = Net.get(u + "/api/app/info", cfg.token(), cfg.certFp, 8000);
+                    Net.Resp r = call("GET", u + "/api/app/info", null, cfg.token(), cfg.certFp, 8000);
                     if (r.code == 200) {
                         JSONObject j = r.json();
                         if (!cfg.serverId.equals(j.optString("id"))) continue;
@@ -380,7 +390,7 @@ public class MainActivity extends Activity {
                         found = u; break;
                     }
                     if (r.code == 401 && r.askedPassword) { signedOut = true; break; }
-                    if (!r.isJson() && !Net.isHomeUrl(u) && relay == null) relay = u;   // the link's own service wants a browser sign-in first   // only the house-password prompt means "signed out"
+                    if (r.needsBrowser() && relay == null) relay = u;   // the link's own service wants a browser sign-in first   // only the house-password prompt means "signed out"
                 } catch (Exception e) { /* next address */ }
             }
             final String fu = found; final boolean out = signedOut; final String fw = why, fr = relay;
@@ -422,7 +432,8 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-1, dp(48)); clp.setMargins(dp(16), dp(6), dp(16), dp(10));
         col.addView(cancel, clp);
         root.addView(col, new FrameLayout.LayoutParams(-1, -1));
-        web.loadUrl(url + "/api/hello");
+        web.setBackgroundColor(Color.WHITE);
+        web.loadUrl(url + "/");
     }
 
     private void relayPageLoaded(String pageUrl) {
@@ -430,7 +441,7 @@ public class MainActivity extends Activity {
         final String host = relayHost;
         bg.execute(() -> {
             boolean ok = false;
-            try { Net.Resp r = Net.get("https://" + host + "/api/hello", null, null, 8000); ok = r.code == 200 && "lumenflix".equals(r.json().optString("app")); } catch (Exception ignored) {}
+            try { Net.Resp r = call("GET", "https://" + host + "/api/hello", null, null, null, 8000); ok = r.code == 200 && "lumenflix".equals(r.json().optString("app")); } catch (Exception ignored) {}
             if (!ok) return;
             ui.post(() -> {
                 if (relayHost == null) return;
@@ -450,6 +461,7 @@ public class MainActivity extends Activity {
         cm.setCookie(url, "lf_dev=" + cfg.token() + "; Path=/; Max-Age=315360000; HttpOnly; SameSite=Lax" + (secure ? "; Secure" : ""));
         cm.flush();
         if (web == null) web = makeWebView();
+        web.setBackgroundColor(BG);
         base = url;
         if (web.getParent() != null && web.getParent() != root) ((ViewGroup) web.getParent()).removeView(web);
         if (web.getParent() == null) { root.removeAllViews(); root.addView(web, new FrameLayout.LayoutParams(-1, -1)); }
@@ -578,7 +590,7 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this).setMessage("Sign this phone out of Lumenflix? You’ll need your password to sign in again.")
             .setPositiveButton("Sign out", (d, w) -> {
                 String b = base, t = cfg.token(), pin = cfg.certFp;
-                bg.execute(() -> { try { Net.post(b + "/api/app/signout", new JSONObject(), t, pin, 6000); } catch (Exception ignored) {} });
+                bg.execute(() -> { try { call("POST", b + "/api/app/signout", new JSONObject(), t, pin, 6000); } catch (Exception ignored) {} });
                 forget();
                 findServer();
             }).setNegativeButton("Cancel", null).show();

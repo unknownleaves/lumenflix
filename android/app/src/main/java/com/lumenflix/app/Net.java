@@ -30,7 +30,9 @@ final class Net {
     static final int MAX_BODY = 256 * 1024;
 
     static final class Resp {
-        int code; String body = ""; String certFp = ""; boolean askedPassword; String location = "", type = "";
+        int code; String body = ""; String certFp = ""; boolean askedPassword; String location = "", type = ""; boolean relay;
+        /** The link's own service (not Lumenflix) answered: it wants a browser sign-in first. */
+        boolean needsBrowser() { return relay; }
         /** True when this looks like a Lumenflix reply (JSON), not a relay's own page or redirect. */
         boolean isJson() { return type.contains("json"); }
         String describe() { return code >= 300 && code < 400 ? "was sent to " + hostOf(location) : code == 200 ? "got a web page instead" : "answered " + code; }
@@ -99,6 +101,7 @@ final class Net {
             r.askedPassword = c.getHeaderField("WWW-Authenticate") != null;
             r.location = c.getHeaderField("Location") == null ? "" : c.getHeaderField("Location");
             r.type = c.getContentType() == null ? "" : c.getContentType().toLowerCase(Locale.US);
+            r.relay = !isPrivateIp(c.getURL().getHost()) && ((r.code >= 300 && r.code < 400) || (r.code == 200 && !r.isJson()));
             if (!isPrivateIp(c.getURL().getHost())) {
                 java.util.List<String> sc = c.getHeaderFields().get("Set-Cookie");
                 if (sc != null) try { for (String v : sc) android.webkit.CookieManager.getInstance().setCookie(url, v); } catch (Exception ignored) {}
