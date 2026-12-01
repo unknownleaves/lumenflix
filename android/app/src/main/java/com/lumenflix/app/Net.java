@@ -45,7 +45,7 @@ final class Net {
         HttpURLConnection c = (HttpURLConnection) u.openConnection();
         c.setInstanceFollowRedirects(false);
         c.setConnectTimeout(timeoutMs);
-        c.setReadTimeout(Math.max(timeoutMs, 8000));
+        c.setReadTimeout(timeoutMs < 1000 ? 1500 : Math.max(timeoutMs, 8000));
         c.setUseCaches(false);
         c.setRequestProperty("X-Lumenflix", "1");
         c.setRequestProperty("Accept", "application/json");

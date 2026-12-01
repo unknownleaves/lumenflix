@@ -45,28 +45,54 @@ final class Discovery {
         } catch (Exception e) { return null; }
     }
 
-    /** Scan this Wi-Fi network (the /24 around the phone's address). Tries remembered addresses first. */
+    /** What the last search covered, shown on the "not found" screen. */
+    static volatile String lastSearched = "";
+
+    /**
+     * Search the home network(s) this phone is on: every Wi-Fi or wired network (VPNs skipped, so a VPN app
+     * doesn't hide your home network), using the network's real size up to 1,024 addresses. Remembered addresses first.
+     */
     static Found scan(Context ctx, List<String> known, int port, String expectId) {
+        lastSearched = "";
         if (!onHomeNetwork(ctx)) return null;
         for (String ip : known) { Found f = hello(ip, port, expectId); if (f != null) return f; }
         ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
-        LinkProperties lp = cm.getLinkProperties(cm.getActiveNetwork());
-        if (lp == null) return null;
-        List<String> targets = new ArrayList<>();
-        for (LinkAddress la : lp.getLinkAddresses()) {
-            if (!(la.getAddress() instanceof Inet4Address) || !Net.isPrivateIp(la.getAddress().getHostAddress())) continue;
-            String me = la.getAddress().getHostAddress();
-            String base = me.substring(0, me.lastIndexOf('.') + 1);
-            for (int i = 1; i < 255; i++) { String ip = base + i; if (!ip.equals(me) && !targets.contains(ip)) targets.add(ip); }
+        List<String> targets = new ArrayList<>(), ranges = new ArrayList<>();
+        for (Network n : cm.getAllNetworks()) {
+            NetworkCapabilities nc = cm.getNetworkCapabilities(n);
+            if (nc == null || nc.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue;
+            if (!nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) && !nc.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) continue;
+            LinkProperties lp = cm.getLinkProperties(n);
+            if (lp == null) continue;
+            for (LinkAddress la : lp.getLinkAddresses()) {
+                if (!(la.getAddress() instanceof Inet4Address)) continue;
+                String me = la.getAddress().getHostAddress();
+                if (!Net.isPrivateIp(me)) continue;
+                int prefix = Math.max(22, Math.min(30, la.getPrefixLength()));
+                byte[] b = la.getAddress().getAddress();
+                int ip = ((b[0] & 255) << 24) | ((b[1] & 255) << 16) | ((b[2] & 255) << 8) | (b[3] & 255);
+                int mask = prefix == 0 ? 0 : -1 << (32 - prefix), first = (ip & mask) + 1, last = (ip | ~mask) - 1;
+                ranges.add(str(first) + " – " + str(last));
+                // nearest addresses first, so a NAS close to the phone's own address is found quickly
+                List<String> mine = new ArrayList<>();
+                for (int a = first; a <= last; a++) if (a != ip) mine.add(str(a));
+                final int me32 = ip;
+                mine.sort((x, y) -> Integer.compare(Math.abs(toInt(x) - me32), Math.abs(toInt(y) - me32)));
+                for (String t : mine) if (!targets.contains(t)) targets.add(t);
+            }
         }
+        lastSearched = ranges.isEmpty() ? "no home network address found on this phone" : String.join(", ", ranges);
         if (targets.isEmpty()) return null;
-        ExecutorService pool = Executors.newFixedThreadPool(48);
+        ExecutorService pool = Executors.newFixedThreadPool(64);
         try {
             List<Callable<Found>> jobs = new ArrayList<>();
-            for (final String ip : targets) jobs.add(() -> { Found f = hello(ip, port, expectId); if (f == null) throw new Exception("no"); return f; });
-            return pool.invokeAny(jobs, 25, TimeUnit.SECONDS);
+            for (final String t : targets) jobs.add(() -> { Found f = hello(t, port, expectId); if (f == null) throw new Exception("no"); return f; });
+            return pool.invokeAny(jobs, 40, TimeUnit.SECONDS);
         } catch (Exception e) {
             return null;
         } finally { pool.shutdownNow(); }
     }
+
+    private static String str(int a) { return ((a >>> 24) & 255) + "." + ((a >>> 16) & 255) + "." + ((a >>> 8) & 255) + "." + (a & 255); }
+    private static int toInt(String s) { String[] p = s.split("\\."); return (Integer.parseInt(p[0]) << 24) | (Integer.parseInt(p[1]) << 16) | (Integer.parseInt(p[2]) << 8) | Integer.parseInt(p[3]); }
 }

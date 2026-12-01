@@ -160,6 +160,8 @@ public class MainActivity extends Activity {
         box.addView(body(Discovery.onHomeNetwork(this)
             ? "Make sure this phone is on your home Wi-Fi and Lumenflix is running on your NAS, then try again."
             : "This phone isn’t on Wi-Fi. Connect to your home Wi-Fi and try again."));
+        if (!Discovery.lastSearched.isEmpty()) { TextView t = body("Searched: " + Discovery.lastSearched); t.setTextSize(13); box.addView(t); }
+        box.addView(body("Quickest fix: tap “Type the address instead” and enter your Lumenflix link (the one you use in the browser) and your password."));
         box.addView(body("Away from home? Open Lumenflix in this phone’s web browser, go to Settings and tap “Connect the app on this phone”. That signs the app in without typing anything."));
         Button again = button("Try again", true);
         again.setOnClickListener(v -> findServer());
