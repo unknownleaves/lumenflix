@@ -78,6 +78,7 @@ public class MainActivity extends Activity {
     private Runnable relayDone;
     private int relayTries;
     private String lastAddress = "";
+    private long lastFailover;
 
     // ---------------------------------------------------------------- lifecycle
     @Override protected void onCreate(Bundle saved) {
@@ -500,6 +501,17 @@ public class MainActivity extends Activity {
                 ui.post(() -> connect(null));
             }
 
+            @Override public void onReceivedError(WebView v, WebResourceRequest req, android.webkit.WebResourceError err) {
+                // The page couldn't load at all (you left home, the link dropped...): try the other way in.
+                if (relayHost == null && req.isForMainFrame() && sameServer(req.getUrl())) {
+                    final String path = req.getUrl().getEncodedPath();
+                    long now = System.currentTimeMillis();
+                    if (now - lastFailover < 10000) return;   // don't bounce back and forth
+                    lastFailover = now;
+                    ui.postDelayed(() -> { if (!connecting) connect(path); }, 800);
+                }
+            }
+
             @Override public void onPageFinished(WebView v, String url) { if (relayHost != null) relayPageLoaded(url); }
 
             @Override public void onReceivedHttpError(WebView v, WebResourceRequest req, android.webkit.WebResourceResponse resp) {
@@ -582,15 +594,26 @@ public class MainActivity extends Activity {
         try { cm.registerDefaultNetworkCallback(netCb); } catch (Exception ignored) {}
     }
 
+    /**
+     * After any network change: if we're on the home address and the NAS no longer answers there, switch to your
+     * remote link; if we're on the remote link and the NAS answers at home (you just got home), switch back.
+     * Only "your NAS answering with its own id" counts as home, not just "being on some Wi-Fi".
+     */
     private final Runnable recheck = () -> {
-        if (base.isEmpty() || web == null || web.getParent() == null || fullscreenView != null) return;
-        boolean home = Discovery.onHomeNetwork(this);
-        if (home != Net.isHomeUrl(base)) {
-            String path = null;
-            try { Uri u = Uri.parse(web.getUrl()); path = u.getEncodedPath() + (u.getEncodedQuery() != null ? "?" + u.getEncodedQuery() : ""); } catch (Exception ignored) {}
-            connect(path);
-        }
+        if (base.isEmpty() || web == null || web.getParent() == null || fullscreenView != null || connecting) return;
+        final String current = base;
+        final boolean onHome = Net.isHomeUrl(current);
+        bg.execute(() -> {
+            boolean homeReachable = false;
+            if (Discovery.onHomeNetwork(this)) for (String ip : cfg.local) if (Discovery.hello(ip, cfg.httpPort, cfg.serverId) != null) { homeReachable = true; break; }
+            final boolean switchNow = onHome ? !homeReachable : homeReachable;
+            if (switchNow) ui.post(() -> { if (current.equals(base)) connect(currentPath()); });
+        });
     };
+
+    private String currentPath() {
+        try { Uri u = Uri.parse(web.getUrl()); if (!sameServer(u)) return null; return u.getEncodedPath() + (u.getEncodedQuery() != null ? "?" + u.getEncodedQuery() : ""); } catch (Exception e) { return null; }
+    }
 
     // ---------------------------------------------------------------- downloads (saved to your phone's Downloads folder)
     private void download(String url, String fileName, String mime) {
