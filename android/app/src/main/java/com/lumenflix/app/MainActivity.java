@@ -79,6 +79,7 @@ public class MainActivity extends Activity {
     private int relayTries;
     private String lastAddress = "";
     private TextView relayBar;
+    private String relayPageInfo = "";
     private long lastFailover;
     private WebCall webCall;
 
@@ -186,7 +187,7 @@ public class MainActivity extends Activity {
         relayTries = 0;
         LinearLayout box = panel();
         box.addView(title("Sign in with an address"));
-        box.addView(body("The address you use in the browser, for example your UGREEN link (https://…ugdocker.link) or your NAS’s home address (192.168.…)."));
+        box.addView(body("Your NAS’s home address (192.168.…), its Tailscale address (100.…), or the https link you use in the browser."));
         EditText addr = field("Address", false);
         addr.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         addr.setText(lastAddress);
@@ -308,7 +309,7 @@ public class MainActivity extends Activity {
         bg.execute(() -> {
             String err = "Couldn’t reach your server. Make sure the link is less than 10 minutes old.";
             List<String[]> tries = new ArrayList<>();   // {url, ip}
-            if (Discovery.onHomeNetwork(this)) for (String ip : local) { Discovery.Found f = Discovery.hello(ip, p, id); if (f != null) tries.add(new String[]{ f.https > 0 ? "https://" + ip + ":" + f.https : "http://" + ip + ":" + f.http, ip }); }
+            for (String ip : local) { Discovery.Found f = Discovery.hello(ip, p, id); if (f != null) tries.add(new String[]{ f.https > 0 ? "https://" + ip + ":" + f.https : "http://" + ip + ":" + f.http, ip }); }
             for (String u : remote) tries.add(new String[]{ u.replaceAll("/+$", ""), null });
             for (String[] t : tries) {
                 try {
@@ -370,12 +371,12 @@ public class MainActivity extends Activity {
             String found = null, why = "Check that this phone is online and your NAS is on.", relay = null;
             boolean signedOut = false;
             List<String> tries = new ArrayList<>();
-            if (Discovery.onHomeNetwork(this)) for (String ip : cfg.local) {
+            for (String ip : cfg.local) {   // home Wi-Fi, or Tailscale from anywhere (each try takes under a second)
                 Discovery.Found f = Discovery.hello(ip, cfg.httpPort, cfg.serverId);
                 if (f != null) tries.add(f.https > 0 ? "https://" + ip + ":" + f.https : "http://" + ip + ":" + f.http);
             }
             for (String u : cfg.remote) tries.add(u.replaceAll("/+$", ""));
-            if (tries.isEmpty() && cfg.remote.isEmpty()) why = "You’re away from home and no outside address is set up yet. In Lumenflix Settings (as an admin), add your remote address, or connect at home.";
+            if (tries.isEmpty()) why = "Your NAS didn’t answer at home" + (cfg.remote.isEmpty() ? "" : " or through your remote link") + ". If you’re away, check that Tailscale is on (if you use it) and your NAS is running.";
             for (String u : tries) {
                 try {
                     Net.Resp r = call("GET", u + "/api/app/info", null, cfg.token(), cfg.certFp, 8000);
@@ -427,7 +428,7 @@ public class MainActivity extends Activity {
         TextView bar = body("Opening " + relayHost + "… If your link’s service asks you to sign in, do it here; the app carries on by itself.");
         relayBar = bar;
         final String watching = relayHost;
-        ui.postDelayed(() -> { if (watching.equals(relayHost) && relayBar != null) relayStatus("Still waiting (" + (web != null && web.getUrl() != null ? Uri.parse(web.getUrl()).getHost() : "nothing loaded") + ", " + (web != null ? web.getProgress() : 0) + "%): " + watching + " isn’t answering this phone. Try opening the same link in Chrome on this phone. If it doesn’t open there either, the link is blocked on this network."); }, 20000);
+        ui.postDelayed(() -> { if (watching.equals(relayHost) && relayBar != null) relayStatus("Still waiting (" + (web != null && web.getUrl() != null ? Uri.parse(web.getUrl()).getHost() : "nothing loaded") + ", " + (web != null ? web.getProgress() : 0) + "%): " + watching + " isn’t answering this phone. Page: " + relayPageInfo + ". Try opening the same link in Chrome on this phone. If it doesn’t open there either, the link is blocked on this network."); }, 20000);
         bar.setTextSize(13); bar.setPadding(dp(16), dp(10), dp(16), dp(10));
         col.addView(bar, new LinearLayout.LayoutParams(-1, -2));
         col.addView(web, new LinearLayout.LayoutParams(-1, 0, 1f));
@@ -553,6 +554,9 @@ public class MainActivity extends Activity {
                 if (relayHost == null) return;
                 String t = v.getTitle();
                 relayInfo("Showing " + Uri.parse(url).getHost() + (t != null && !t.isEmpty() && !url.contains(t) ? " (“" + t + "”)" : "") + ". Sign in there if it asks; the app carries on by itself.");
+                // Note what the page actually contains, so a blank page can be explained.
+                v.evaluateJavascript("(function(){var h=document.documentElement?document.documentElement.outerHTML:'';return [document.title,(document.body?document.body.innerText:'').trim().slice(0,120),h.length+' chars',(h.match(/<script/g)||[]).length+' scripts',location.pathname].join(' | ');})()",
+                    r -> relayPageInfo = r == null ? "" : r);
                 relayPageLoaded(url);
             }
 
@@ -648,7 +652,7 @@ public class MainActivity extends Activity {
         final boolean onHome = Net.isHomeUrl(current);
         bg.execute(() -> {
             boolean homeReachable = false;
-            if (Discovery.onHomeNetwork(this)) for (String ip : cfg.local) if (Discovery.hello(ip, cfg.httpPort, cfg.serverId) != null) { homeReachable = true; break; }
+            for (String ip : cfg.local) if (Discovery.hello(ip, cfg.httpPort, cfg.serverId) != null) { homeReachable = true; break; }
             final boolean switchNow = onHome ? !homeReachable : homeReachable;
             if (switchNow) ui.post(() -> { if (current.equals(base)) connect(currentPath()); });
         });

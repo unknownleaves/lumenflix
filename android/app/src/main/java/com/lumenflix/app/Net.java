@@ -152,12 +152,14 @@ final class Net {
         } catch (Exception e) { return ""; }
     }
 
-    /** Literal private IPv4 addresses only (no names, so DNS can't be used to trick the app). */
+    /** Literal private IPv4 addresses only (home networks and Tailscale; no names, so DNS can't be used to trick the app). */
     static boolean isPrivateIp(String host) {
         if (host == null || !host.matches("\\d{1,3}(\\.\\d{1,3}){3}")) return false;
         try {
             InetAddress a = InetAddress.getByName(host);
-            return a.isSiteLocalAddress() && !a.isLoopbackAddress();
+            if (a.isSiteLocalAddress() && !a.isLoopbackAddress()) return true;
+            byte[] b = a.getAddress();
+            return (b[0] & 255) == 100 && (b[1] & 255) >= 64 && (b[1] & 255) <= 127;   // Tailscale / private VPN addresses (100.64.0.0/10)
         } catch (Exception e) { return false; }
     }
 
