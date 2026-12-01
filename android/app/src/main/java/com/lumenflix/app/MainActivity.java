@@ -427,7 +427,7 @@ public class MainActivity extends Activity {
         TextView bar = body("Opening " + relayHost + "… If your link’s service asks you to sign in, do it here; the app carries on by itself.");
         relayBar = bar;
         final String watching = relayHost;
-        ui.postDelayed(() -> { if (watching.equals(relayHost) && relayBar != null) relayStatus("Still waiting: " + watching + " isn’t answering this phone. Try opening the same link in Chrome on this phone. If it doesn’t open there either, the link is blocked on this network."); }, 20000);
+        ui.postDelayed(() -> { if (watching.equals(relayHost) && relayBar != null) relayStatus("Still waiting (" + (web != null && web.getUrl() != null ? Uri.parse(web.getUrl()).getHost() : "nothing loaded") + ", " + (web != null ? web.getProgress() : 0) + "%): " + watching + " isn’t answering this phone. Try opening the same link in Chrome on this phone. If it doesn’t open there either, the link is blocked on this network."); }, 20000);
         bar.setTextSize(13); bar.setPadding(dp(16), dp(10), dp(16), dp(10));
         col.addView(bar, new LinearLayout.LayoutParams(-1, -2));
         col.addView(web, new LinearLayout.LayoutParams(-1, 0, 1f));
@@ -437,7 +437,14 @@ public class MainActivity extends Activity {
         col.addView(cancel, clp);
         root.addView(col, new FrameLayout.LayoutParams(-1, -1));
         web.setBackgroundColor(Color.WHITE);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
         web.loadUrl(url + "/");
+    }
+
+    private void relayInfo(String msg) {
+        if (relayBar == null) return;
+        relayBar.setText(msg);
+        relayBar.setTextColor(MUTED);
     }
 
     private void relayStatus(String msg) {
@@ -472,6 +479,7 @@ public class MainActivity extends Activity {
         cm.flush();
         if (web == null) web = makeWebView();
         web.setBackgroundColor(BG);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
         base = url;
         if (web.getParent() != null && web.getParent() != root) ((ViewGroup) web.getParent()).removeView(web);
         if (web.getParent() == null) { root.removeAllViews(); root.addView(web, new FrameLayout.LayoutParams(-1, -1)); }
@@ -519,6 +527,7 @@ public class MainActivity extends Activity {
             }
 
             @Override public void onReceivedHttpAuthRequest(WebView v, HttpAuthHandler h, String host, String realm) {
+                if (relayHost != null) { h.cancel(); relayStatus(host + " asked for a username and password the app can’t show. Open the link once in Chrome on this phone."); return; }
                 // The server asks for the house password only when this phone's sign-in is no longer valid.
                 h.cancel();
                 ui.post(() -> connect(null));
@@ -536,7 +545,16 @@ public class MainActivity extends Activity {
                 }
             }
 
-            @Override public void onPageFinished(WebView v, String url) { if (relayHost != null) relayPageLoaded(url); }
+            @Override public void onPageStarted(WebView v, String url, android.graphics.Bitmap icon) {
+                if (relayHost != null) relayInfo("Loading " + Uri.parse(url).getHost() + "…");
+            }
+
+            @Override public void onPageFinished(WebView v, String url) {
+                if (relayHost == null) return;
+                String t = v.getTitle();
+                relayInfo("Showing " + Uri.parse(url).getHost() + (t != null && !t.isEmpty() && !url.contains(t) ? " (“" + t + "”)" : "") + ". Sign in there if it asks; the app carries on by itself.");
+                relayPageLoaded(url);
+            }
 
             @Override public void onReceivedHttpError(WebView v, WebResourceRequest req, android.webkit.WebResourceResponse resp) {
                 if (relayHost != null && req.isForMainFrame() && resp.getStatusCode() >= 400 && resp.getStatusCode() != 401) relayStatus(req.getUrl().getHost() + " answered with error " + resp.getStatusCode() + " " + resp.getReasonPhrase());
