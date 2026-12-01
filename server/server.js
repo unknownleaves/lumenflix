@@ -634,7 +634,7 @@ const server = http.createServer(async (req, res) => {
   try {
     for (const [k, v] of Object.entries(SEC.securityHeaders(req))) res.setHeader(k, v);
     // 1. Only answer to this server's own names (stops DNS-rebinding attacks from websites you visit)
-    if (!SEC.hostAllowed(req)) { log(`refused unknown host name "${req.headers.host}" from ${SEC.clientIP(req)}`); return send(res, 421, 'This address isn\u2019t allowed. If it\u2019s yours, add it to ALLOWED_HOSTS in the compose file.', 'text/plain; charset=utf-8'); }
+    if (!SEC.hostAllowed(req)) { log(`refused unknown host name "${req.headers.host}" from ${SEC.clientIP(req)}`); return send(res, 421, `This address (${String(req.headers.host || '').replace(/[^\w.:-]/g, '')}) isn\u2019t allowed. If it\u2019s yours, add it to ALLOWED_HOSTS in the compose file.`, 'text/plain; charset=utf-8'); }
     const path0 = req.url.split('?')[0];
     // App: "are you Lumenflix?" (no secrets; lets the app find this server on your Wi-Fi)
     if (path0 === '/api/hello' && req.method === 'GET') return json(res, { app: 'lumenflix', id: devices.serverId(), name: store.get('settings').serverName, v: 1, https: httpsOn ? HTTPS_PORT : null, http: PORT });

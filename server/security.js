@@ -31,7 +31,7 @@ const hostOf = (req) => String(req.headers.host || '').toLowerCase().replace(/:\
 function isRemote(req) {
   if (!isPrivateIP(clientIP(req))) return true;
   const h = hostOf(req);
-  return /\.ugdocker\.link$|\.ugreenlink\.|quickconnect|\.ts\.net$/.test(h) || (!!h && !net.isIP(h) && h.includes('.') && !/\.(local|lan|home|internal|home\.arpa|localdomain)$/.test(h) && !ALLOWED.has(h));
+  return /\.ugdocker\.link$|\.ug\.link$|\.ugreenlink\.|quickconnect|\.ts\.net$/.test(h) || (!!h && !net.isIP(h) && h.includes('.') && !/\.(local|lan|home|internal|home\.arpa|localdomain)$/.test(h) && !ALLOWED.has(h));
 }
 
 // ---------- DNS-rebinding guard: only answer to names that are really this server ----------
@@ -42,7 +42,7 @@ function hostAllowed(req) {
   if (net.isIP(h) || h === 'localhost') return true;
   if (!h.includes('.')) return true;                                   // plain device name on the LAN, e.g. "touchspace"
   if (/\.(local|lan|home|internal|home\.arpa|localdomain)$/.test(h)) return true;
-  if (/\.ugdocker\.link$|\.ts\.net$/.test(h)) return true;             // UGREEN remote links, Tailscale names
+  if (/\.ugdocker\.link$|\.ug\.link$|\.ts\.net$/.test(h)) return true;   // UGREEN links (ugdocker.link, ug.link), Tailscale names
   return ALLOWED.has(h) || [...ALLOWED].some((a) => a.startsWith('*.') && h.endsWith(a.slice(1)));
 }
 
