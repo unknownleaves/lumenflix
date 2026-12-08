@@ -500,9 +500,16 @@ public class MainActivity extends Activity {
         s.setSupportMultipleWindows(false);
         s.setJavaScriptCanOpenWindowsAutomatically(false);
         s.setGeolocationEnabled(false);
+        // Photos zoom inside Lumenflix's own viewer (pinch, double-tap); Android's page zoom would fight it.
+        s.setSupportZoom(false);
+        s.setBuiltInZoomControls(false);
+        s.setDisplayZoomControls(false);
         s.setSafeBrowsingEnabled(true);
         s.setUserAgentString(s.getUserAgentString() + " LumenflixApp/" + BuildConfig.VERSION_NAME);
         CookieManager.getInstance().setAcceptThirdPartyCookies(w, false);
+        // After the app is updated, drop saved page files so the newest Lumenflix screens (like photo zoom) load.
+        android.content.SharedPreferences sp = getSharedPreferences("lumenflix_app", MODE_PRIVATE);
+        if (sp.getInt("pagesFor", 0) != BuildConfig.VERSION_CODE) { w.clearCache(true); sp.edit().putInt("pagesFor", BuildConfig.VERSION_CODE).apply(); }
 
         w.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
