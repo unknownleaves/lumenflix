@@ -441,19 +441,107 @@ function folderBody(f) {
     ${!f.folders.length && !f.videos.length && !f.pictures.length ? `<div class="empty">This folder is empty.</div>` : ''}`;
 }
 function bindFolder(f) { if (!f) return; $$('[data-pic]').forEach((b) => b.onclick = () => viewPictures(f.pictures, +b.dataset.pic)); }
+// Picture viewer with zoom. The picture is the original file, and zooming resizes it (not a stretched snapshot),
+// so the browser always draws it from the full-resolution original: sharp up to its real size on every device.
 function viewPictures(list, i) {
-  const d = document.createElement('div'); d.className = 'dialog'; d.style.cssText = 'background:rgba(0,0,0,.94);flex-direction:column;gap:14px';
+  const d = document.createElement('div'); d.className = 'dialog pv'; d.style.cssText = 'background:#000;flex-direction:column;gap:10px;padding:max(10px,env(safe-area-inset-top)) 10px max(10px,env(safe-area-inset-bottom))';
   const prev = document.activeElement;
-  const draw = () => { const p = list[i]; d.innerHTML = `<div class="row-h" style="width:100%;max-width:1400px;justify-content:space-between;color:#fff"><span>${esc(p.name)} <span class="muted">${i + 1} of ${list.length}</span></span><button class="iconbtn" data-x aria-label="Close" style="color:#fff">${I.plus(22).replace('<svg', '<svg style="transform:rotate(45deg)"')}</button></div>
-    <div class="row-h" style="flex:1;width:100%;max-width:1400px;flex-wrap:nowrap;min-height:0"><button class="iconbtn" data-p aria-label="Previous picture" style="color:#fff" ${i ? '' : 'disabled'}>${I.back(22)}</button>
-    <img src="${esc(p.full)}" alt="${esc(p.name)}" style="flex:1;min-width:0;max-height:82vh;object-fit:contain">
-    <button class="iconbtn" data-n aria-label="Next picture" style="color:#fff;transform:scaleX(-1)" ${i < list.length - 1 ? '' : 'disabled'}>${I.back(22)}</button></div>`; $('[data-x]', d).focus(); };
-  const close = () => { d.remove(); document.removeEventListener('keydown', key, true); prev?.focus?.(); };
+  let z = 1, x = 0, y = 0, fitW = 0, fitH = 0, img, stage, zl;
+  const dpr = () => window.devicePixelRatio || 1;
+  const realZ = () => img?.naturalWidth && fitW ? img.naturalWidth / (fitW * dpr()) : 1;   // zoom where one picture pixel = one screen pixel
+  const MAXZ = () => Math.min(24, Math.max(4, realZ() * 2.5));
+  const clamp = () => {
+    const W = stage.clientWidth, H = stage.clientHeight, w = fitW * z, h = fitH * z;
+    x = w <= W ? (W - w) / 2 : Math.min(0, Math.max(W - w, x));
+    y = h <= H ? (H - h) / 2 : Math.min(0, Math.max(H - h, y));
+  };
+  const apply = () => {
+    if (!img || !fitW) return; clamp();
+    Object.assign(img.style, { width: fitW * z + 'px', height: fitH * z + 'px', left: x + 'px', top: y + 'px' });
+    stage.style.cursor = z > 1.001 ? 'grab' : 'zoom-in';
+    const real = img.naturalWidth ? Math.round(fitW * z * dpr() / img.naturalWidth * 100) : 0;
+    zl.textContent = z <= 1.001 ? 'Fit' : real + '%';
+    zl.title = real > 100 ? 'Past the picture’s real size: details can’t get sharper than the original' : '';
+  };
+  const fit = () => {
+    if (!img?.naturalWidth) return;
+    const W = stage.clientWidth, H = stage.clientHeight, r = Math.min(W / img.naturalWidth, H / img.naturalHeight, 1);
+    fitW = img.naturalWidth * r; fitH = img.naturalHeight * r; z = 1; x = (W - fitW) / 2; y = (H - fitH) / 2; apply();
+  };
+  // zoom to scale nz, keeping the point (px,py) on the stage still
+  const zoomAt = (nz, px, py) => {
+    nz = Math.min(MAXZ(), Math.max(1, nz));
+    const k = nz / z; x = px - (px - x) * k; y = py - (py - y) * k; z = nz; apply();
+  };
+  const center = () => [stage.clientWidth / 2, stage.clientHeight / 2];
+  const draw = () => {
+    const p = list[i];
+    d.innerHTML = `<div class="row-h" style="width:100%;justify-content:space-between;color:#fff;flex-wrap:nowrap;gap:8px"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.name)} <span class="muted">${i + 1} of ${list.length}</span></span>
+      <span class="row-h" style="gap:4px;flex-wrap:nowrap"><button class="iconbtn" data-zo aria-label="Zoom out" style="color:#fff;font-size:22px">−</button><button class="btn small" data-zr aria-label="Fit to screen" style="min-width:64px" data-zl>Fit</button><button class="iconbtn" data-zi aria-label="Zoom in" style="color:#fff;font-size:22px">+</button>
+      <button class="iconbtn" data-x aria-label="Close" style="color:#fff">${I.plus(22).replace('<svg', '<svg style="transform:rotate(45deg)"')}</button></span></div>
+      <div class="row-h" style="flex:1;width:100%;flex-wrap:nowrap;min-height:0;gap:6px"><button class="iconbtn hide-phone" data-p aria-label="Previous picture" style="color:#fff" ${i ? '' : 'disabled'}>${I.back(22)}</button>
+      <div class="pv-stage" style="flex:1;align-self:stretch;min-width:0;position:relative;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none"><img alt="${esc(p.name)}" draggable="false" decoding="async" style="position:absolute;max-width:none;max-height:none;image-rendering:auto;-webkit-user-drag:none"></div>
+      <button class="iconbtn hide-phone" data-n aria-label="Next picture" style="color:#fff;transform:scaleX(-1)" ${i < list.length - 1 ? '' : 'disabled'}>${I.back(22)}</button></div>`;
+    stage = $('.pv-stage', d); img = $('img', stage); zl = $('[data-zl]', d); fitW = 0;
+    img.onload = fit; img.src = p.full;
+    if (img.complete && img.naturalWidth) fit();
+    bindGestures(); $('[data-x]', d).focus();
+  };
+  // ----- mouse, touch and pen: drag to move, pinch / wheel / double-tap to zoom, swipe for next picture
+  const pts = new Map(); let pinch0 = null, drag0 = null, swipe0 = null, lastTap = 0, moved = false;
+  const local = (e) => { const r = stage.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  function bindGestures() {
+    stage.onpointerdown = (e) => {
+      stage.setPointerCapture?.(e.pointerId); pts.set(e.pointerId, local(e)); moved = false;
+      if (pts.size === 2) { const [a, b] = [...pts.values()]; pinch0 = { dist: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1, z, mid: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], x, y }; drag0 = swipe0 = null; }
+      else if (pts.size === 1) { const [px, py] = local(e); drag0 = { px, py, x, y }; swipe0 = z <= 1.001 ? { px, t: Date.now() } : null; if (z > 1.001) stage.style.cursor = 'grabbing'; }
+    };
+    stage.onpointermove = (e) => {
+      if (!pts.has(e.pointerId)) return; pts.set(e.pointerId, local(e));
+      if (pinch0 && pts.size >= 2) {
+        const [a, b] = [...pts.values()], dist = Math.hypot(a[0] - b[0], a[1] - b[1]), mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+        const nz = Math.min(MAXZ(), Math.max(1, pinch0.z * dist / pinch0.dist)), k = nz / pinch0.z;
+        z = nz; x = mid[0] - (pinch0.mid[0] - pinch0.x) * k; y = mid[1] - (pinch0.mid[1] - pinch0.y) * k; moved = true; apply();
+      } else if (drag0 && z > 1.001) {
+        const [px, py] = local(e); x = drag0.x + px - drag0.px; y = drag0.y + py - drag0.py; if (Math.abs(px - drag0.px) + Math.abs(py - drag0.py) > 4) moved = true; apply();
+      } else if (drag0) { const [px, py] = local(e); if (Math.abs(px - drag0.px) + Math.abs(py - drag0.py) > 8) moved = true; }
+    };
+    const up = (e) => {
+      if (!pts.has(e.pointerId)) return;
+      const end = local(e); pts.delete(e.pointerId);
+      if (pts.size < 2) pinch0 = null;
+      if (pts.size === 1) { const [q] = [...pts.values()]; drag0 = { px: q[0], py: q[1], x, y }; return; }
+      if (swipe0 && !pinch0 && z <= 1.001) { const dx = end[0] - swipe0.px; if (Math.abs(dx) > 60 && Date.now() - swipe0.t < 800) { swipe0 = drag0 = null; return move(dx < 0 ? 1 : -1); } }
+      drag0 = swipe0 = null; apply();
+      if (!moved && e.type === 'pointerup') {   // double-tap / double-click: zoom in to real size there, or back to fit
+        const now = Date.now();
+        if (now - lastTap < 320) { lastTap = 0; z > 1.001 ? fit() : zoomAt(Math.max(2, realZ()), end[0], end[1]); }
+        else lastTap = now;
+      }
+    };
+    stage.onpointerup = up; stage.onpointercancel = up;
+    stage.onwheel = (e) => { e.preventDefault(); const [px, py] = local(e); zoomAt(z * Math.exp(-e.deltaY * (e.deltaMode ? 0.05 : 0.0018)), px, py); };
+  }
+  const close = () => { d.remove(); document.removeEventListener('keydown', key, true); removeEventListener('resize', onResize); prev?.focus?.(); };
   const move = (k) => { const j = i + k; if (j >= 0 && j < list.length) { i = j; draw(); } };
-  const key = (e) => { if (e.key === 'Escape' || e.key === 'Backspace') { e.preventDefault(); e.stopPropagation(); close(); } else if (e.key === 'ArrowLeft') { e.preventDefault(); e.stopPropagation(); move(-1); } else if (e.key === 'ArrowRight') { e.preventDefault(); e.stopPropagation(); move(1); } };
-  d.addEventListener('click', (e) => { if (e.target.closest('[data-x]') || e.target === d) close(); else if (e.target.closest('[data-p]')) move(-1); else if (e.target.closest('[data-n]')) move(1); });
-  let sx = null; d.addEventListener('touchstart', (e) => { sx = e.touches[0].clientX; }, { passive: true }); d.addEventListener('touchend', (e) => { if (sx == null) return; const dx = e.changedTouches[0].clientX - sx; if (Math.abs(dx) > 50) move(dx < 0 ? 1 : -1); sx = null; });
-  document.addEventListener('keydown', key, true); document.body.append(d); draw();
+  const onResize = () => { const keep = z; fit(); if (keep > 1) zoomAt(keep, ...center()); };
+  const key = (e) => {
+    const k = e.key, stop = () => { e.preventDefault(); e.stopPropagation(); };
+    if (k === 'Escape' || k === 'Backspace') { stop(); close(); }
+    else if (k === '+' || k === '=') { stop(); zoomAt(z * 1.5, ...center()); }
+    else if (k === '-' || k === '_') { stop(); zoomAt(z / 1.5, ...center()); }
+    else if (k === '0') { stop(); fit(); }
+    else if (z > 1.001 && k.startsWith('Arrow')) { stop(); const s = 80; if (k === 'ArrowLeft') x += s; if (k === 'ArrowRight') x -= s; if (k === 'ArrowUp') y += s; if (k === 'ArrowDown') y -= s; apply(); }
+    else if (k === 'ArrowLeft') { stop(); move(-1); } else if (k === 'ArrowRight') { stop(); move(1); }
+  };
+  d.addEventListener('click', (e) => {
+    if (e.target.closest('[data-x]') || e.target === d) close();
+    else if (e.target.closest('[data-p]')) move(-1); else if (e.target.closest('[data-n]')) move(1);
+    else if (e.target.closest('[data-zi]')) zoomAt(z * 1.5, ...center());
+    else if (e.target.closest('[data-zo]')) zoomAt(z / 1.5, ...center());
+    else if (e.target.closest('[data-zr]')) fit();
+  });
+  document.addEventListener('keydown', key, true); addEventListener('resize', onResize); document.body.append(d); draw();
 }
 on(/^\/folder\/(\w+)$/, async (m) => {
   render(loading(), '');
