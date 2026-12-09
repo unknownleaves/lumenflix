@@ -1,0 +1,78 @@
+package com.lumenflix.app;
+
+import android.net.Uri;
+import android.webkit.CookieManager;
+
+import androidx.media3.common.C;
+import androidx.media3.common.util.UnstableApi;
+import androidx.media3.datasource.BaseDataSource;
+import androidx.media3.datasource.DataSpec;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+
+/**
+ * Feeds the video player from your Lumenflix server using the app's own connection rules:
+ * the pinned certificate at home, normal https checks away, this phone's key, and your profile.
+ */
+@UnstableApi
+final class NetDataSource extends BaseDataSource {
+    private final String token, pin;
+    private HttpURLConnection conn;
+    private InputStream in;
+    private Uri uri;
+    private long left;
+    private boolean opened;
+
+    NetDataSource(String token, String pin) { super(true); this.token = token; this.pin = pin; }
+
+    @Override public long open(DataSpec spec) throws IOException {
+        uri = spec.uri;
+        transferInitializing(spec);
+        conn = Net.open(uri.toString(), token, pin, 15000, new String[1]);
+        conn.setReadTimeout(30000);
+        conn.setRequestProperty("Accept", "*/*");
+        String ck = CookieManager.getInstance().getCookie(uri.toString());   // your profile choice (and relay sign-in, if any)
+        if (ck != null && !ck.isEmpty()) conn.setRequestProperty("Cookie", ck);
+        long pos = spec.position, len = spec.length;
+        if (pos != 0 || len != C.LENGTH_UNSET) conn.setRequestProperty("Range", "bytes=" + pos + "-" + (len == C.LENGTH_UNSET ? "" : String.valueOf(pos + len - 1)));
+        int code = conn.getResponseCode();
+        if (code != 200 && code != 206) { closeQuietly(); throw new IOException("Lumenflix answered " + code); }
+        in = conn.getInputStream();
+        long cl = conn.getContentLengthLong();
+        if (code == 200 && pos > 0) {   // the server sent the whole file: skip to where we need to be
+            long skip = pos;
+            while (skip > 0) { long s = in.skip(skip); if (s <= 0) { if (in.read() < 0) throw new IOException("File ended early"); s = 1; } skip -= s; }
+            if (cl >= 0) cl -= pos;
+        }
+        left = len != C.LENGTH_UNSET ? len : (cl >= 0 ? cl : C.LENGTH_UNSET);
+        opened = true;
+        transferStarted(spec);
+        return left;
+    }
+
+    @Override public int read(byte[] buf, int off, int n) throws IOException {
+        if (n == 0) return 0;
+        if (left == 0) return C.RESULT_END_OF_INPUT;
+        int want = left == C.LENGTH_UNSET ? n : (int) Math.min(n, left);
+        int r = in.read(buf, off, want);
+        if (r < 0) return C.RESULT_END_OF_INPUT;
+        if (left != C.LENGTH_UNSET) left -= r;
+        bytesTransferred(r);
+        return r;
+    }
+
+    @Override public Uri getUri() { return uri; }
+
+    @Override public void close() {
+        closeQuietly();
+        if (opened) { opened = false; transferEnded(); }
+    }
+
+    private void closeQuietly() {
+        try { if (in != null) in.close(); } catch (IOException ignored) {}
+        if (conn != null) conn.disconnect();
+        in = null; conn = null;
+    }
+}

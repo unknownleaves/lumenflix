@@ -518,6 +518,7 @@ public class MainActivity extends Activity {
                 if (relayHost != null) return !"https".equals(u.getScheme());   // relay sign-in pages: secure pages only
                 if (sameServer(u)) {
                     if ("/app/signout".equals(u.getPath())) { signOut(); return true; }
+                    if (u.getPath() != null && u.getPath().startsWith("/app/play/")) { playNative(u); return true; }
                     return false;
                 }
                 if ("https".equals(u.getScheme()) || "http".equals(u.getScheme())) {
@@ -603,6 +604,29 @@ public class MainActivity extends Activity {
         if (base.isEmpty()) return false;
         Uri b = Uri.parse(base);
         return b.getScheme().equals(u.getScheme()) && b.getHost() != null && b.getHost().equalsIgnoreCase(u.getHost()) && b.getPort() == u.getPort();
+    }
+
+    /** Lumenflix asked for the built-in player (the browser engine can't play this file). */
+    private void playNative(Uri u) {
+        String id = u.getLastPathSegment();
+        if (id == null || !id.matches("[A-Za-z0-9_-]{1,64}")) return;
+        Intent i = new Intent(this, PlayerActivity.class);
+        i.putExtra(PlayerActivity.X_BASE, base);
+        i.putExtra(PlayerActivity.X_ID, id);
+        i.putExtra(PlayerActivity.X_TOKEN, cfg.token());
+        i.putExtra(PlayerActivity.X_PIN, cfg.certFp);
+        try { i.putExtra(PlayerActivity.X_START, Double.parseDouble(u.getQueryParameter("t"))); } catch (Exception ignored) {}
+        try { i.putExtra(PlayerActivity.X_DUR, Double.parseDouble(u.getQueryParameter("dur"))); } catch (Exception ignored) {}
+        i.putExtra(PlayerActivity.X_TITLE, u.getQueryParameter("title"));
+        i.putExtra(PlayerActivity.X_CONVERT, "1".equals(u.getQueryParameter("conv")));
+        CookieManager.getInstance().flush();
+        startActivity(i);
+    }
+
+    @Override protected void onRestart() {
+        super.onRestart();
+        // Back from the built-in player: refresh the page so Continue watching shows where you stopped.
+        if (web != null && web.getParent() != null && !base.isEmpty()) web.reload();
     }
 
     private void exitFullscreen() {

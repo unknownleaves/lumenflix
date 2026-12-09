@@ -1,0 +1,226 @@
+package com.lumenflix.app;
+
+import android.app.Activity;
+import android.graphics.Color;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
+import android.widget.Toast;
+
+import androidx.media3.common.C;
+import androidx.media3.common.ForwardingPlayer;
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.PlaybackException;
+import androidx.media3.common.Player;
+import androidx.media3.common.Timeline;
+import androidx.media3.common.Tracks;
+import androidx.media3.common.util.UnstableApi;
+import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.source.ProgressiveMediaSource;
+import androidx.media3.ui.PlayerView;
+
+import org.json.JSONObject;
+
+import java.net.HttpURLConnection;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Lumenflix's built-in player. It uses the phone's own video hardware (like the Gallery or VLC do), so it plays
+ * files the browser engine can't: MKV, HEVC/H.265, 10-bit, 4K and more, at full quality and without converting.
+ * If this phone can't decode the sound (for example DTS), the server converts just the sound; if it can't decode
+ * the picture at all, the server converts the video (when allowed in Settings).
+ */
+@UnstableApi
+public class PlayerActivity extends Activity {
+    static final String X_BASE = "base", X_ID = "id", X_START = "t", X_TITLE = "title", X_DUR = "dur", X_TOKEN = "tok", X_PIN = "pin", X_CONVERT = "conv";
+
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final ExecutorService bg = Executors.newSingleThreadExecutor();
+    private ExoPlayer exo;
+    private PlayerView view;
+    private String base, id, token, pin;
+    private boolean canConvert;
+    private double knownDur;
+    // mode: 0 = the original file, 1 = server converts the sound only, 2 = server converts the video
+    private int mode = 0;
+    private long offsetMs = 0;      // where a converted stream started
+    private boolean checkedTracks;
+    private long lastSaved;
+
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        base = getIntent().getStringExtra(X_BASE);
+        id = getIntent().getStringExtra(X_ID);
+        token = getIntent().getStringExtra(X_TOKEN);
+        pin = getIntent().getStringExtra(X_PIN);
+        canConvert = getIntent().getBooleanExtra(X_CONVERT, false);
+        knownDur = getIntent().getDoubleExtra(X_DUR, 0);
+        if (base == null || id == null || !id.matches("[A-Za-z0-9_-]{1,64}")) { finish(); return; }
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        view = new PlayerView(this);
+        view.setBackgroundColor(Color.BLACK);
+        view.setShowSubtitleButton(true);
+        view.setControllerShowTimeoutMs(3500);
+        setContentView(view);
+        hideBars();
+
+        exo = new ExoPlayer.Builder(this).build();
+        exo.addListener(new Player.Listener() {
+            @Override public void onTracksChanged(Tracks tracks) { checkSound(tracks); }
+            @Override public void onPlayerError(PlaybackException e) { fallback(e); }
+            @Override public void onPlaybackStateChanged(int s) { if (s == Player.STATE_ENDED) { save(true); finish(); } }
+        });
+        view.setPlayer(new Wrapped(exo));
+        String title = getIntent().getStringExtra(X_TITLE);
+        if (title != null && !title.isEmpty()) setTitle(title);
+        start(Math.max(0, (long) (getIntent().getDoubleExtra(X_START, 0) * 1000)));
+        ui.postDelayed(saver, 10000);
+    }
+
+    private void start(long atMs) {
+        String url;
+        if (mode == 0) { url = base + "/stream/" + id; offsetMs = 0; }
+        else {
+            offsetMs = atMs;
+            url = base + "/stream/" + id + "/convert?t=" + (atMs / 1000) + "&a=0" + (mode == 2 ? "&full=1&w=1920" : "");
+        }
+        checkedTracks = false;
+        final String t = token, p = pin;
+        ProgressiveMediaSource src = new ProgressiveMediaSource.Factory(() -> new NetDataSource(t, p)).createMediaSource(MediaItem.fromUri(url));
+        exo.setMediaSource(src);
+        exo.prepare();
+        if (mode == 0 && atMs > 0) exo.seekTo(atMs);
+        exo.setPlayWhenReady(true);
+    }
+
+    /** The picture plays but this phone has no decoder for the sound (DTS, TrueHD…): have the server convert just the sound. */
+    private void checkSound(Tracks tracks) {
+        if (checkedTracks || mode != 0) return;
+        boolean hasAudio = false, audioOK = false;
+        for (Tracks.Group g : tracks.getGroups()) {
+            if (g.getType() != C.TRACK_TYPE_AUDIO) continue;
+            hasAudio = true;
+            for (int i = 0; i < g.length; i++) if (g.isTrackSupported(i)) audioOK = true;
+        }
+        if (tracks.getGroups().isEmpty()) return;
+        checkedTracks = true;
+        if (hasAudio && !audioOK) {
+            Toast.makeText(this, "This phone can’t play this sound format, so the server is converting the sound", Toast.LENGTH_LONG).show();
+            long at = exo.getCurrentPosition();
+            mode = 1; start(at);
+        }
+    }
+
+    private void fallback(PlaybackException e) {
+        long at = position();
+        if (mode == 0) { mode = 1; Toast.makeText(this, "Trying with converted sound…", Toast.LENGTH_SHORT).show(); start(at); return; }
+        if (mode == 1 && canConvert) { mode = 2; Toast.makeText(this, "Converting the video while you watch…", Toast.LENGTH_SHORT).show(); start(at); return; }
+        Toast.makeText(this, "This video can’t play on this phone" + (canConvert ? "" : ". An admin can turn on video conversion in Lumenflix Settings") + ". (" + e.getErrorCodeName() + ")", Toast.LENGTH_LONG).show();
+        finish();
+    }
+
+    private long position() { return exo == null ? 0 : (mode == 0 ? exo.getCurrentPosition() : offsetMs + exo.getCurrentPosition()); }
+    private long duration() {
+        if (mode == 0 && exo != null && exo.getDuration() != C.TIME_UNSET) return exo.getDuration();
+        return (long) (knownDur * 1000);
+    }
+
+    // ---------- remember where you stopped (Continue watching) ----------
+    private final Runnable saver = new Runnable() { @Override public void run() { save(false); ui.postDelayed(this, 10000); } };
+
+    private void save(boolean force) {
+        if (exo == null) return;
+        long pos = position(), dur = duration();
+        if (dur <= 0 || (!force && Math.abs(pos - lastSaved) < 9000)) return;
+        lastSaved = pos;
+        final String url = base + "/api/progress";
+        final String json;
+        try { json = new JSONObject().put("id", id).put("pos", pos / 1000.0).put("dur", dur / 1000.0).toString(); } catch (Exception e) { return; }
+        bg.execute(() -> {
+            try {
+                HttpURLConnection c = Net.open(url, token, pin, 8000, new String[1]);
+                String ck = android.webkit.CookieManager.getInstance().getCookie(url);
+                if (ck != null) c.setRequestProperty("Cookie", ck);
+                c.setRequestMethod("POST"); c.setDoOutput(true);
+                c.setRequestProperty("Content-Type", "application/json");
+                byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
+                c.setFixedLengthStreamingMode(bytes.length);
+                try (OutputStream o = c.getOutputStream()) { o.write(bytes); }
+                c.getResponseCode(); c.disconnect();
+            } catch (Exception ignored) {}
+        });
+    }
+
+    @Override protected void onPause() { super.onPause(); save(true); if (exo != null) exo.pause(); }
+    @Override protected void onResume() { super.onResume(); hideBars(); }
+    @Override protected void onDestroy() {
+        ui.removeCallbacksAndMessages(null);
+        if (exo != null) { save(true); exo.release(); exo = null; }
+        bg.shutdown();
+        super.onDestroy();
+    }
+
+    private void hideBars() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController c = getWindow().getInsetsController();
+            if (c != null) { c.hide(WindowInsets.Type.systemBars()); c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE); }
+        } else {
+            getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+        }
+    }
+
+    /**
+     * While the server converts, the stream starts at the point you chose and has no length of its own.
+     * This makes the player's time bar show the whole video and turns a seek into "start converting from there".
+     */
+    private final class Wrapped extends ForwardingPlayer {
+        Wrapped(Player p) { super(p); }
+        private boolean conv() { return mode != 0 && knownDur > 0; }
+        @Override public long getCurrentPosition() { return conv() ? offsetMs + super.getCurrentPosition() : super.getCurrentPosition(); }
+        @Override public long getContentPosition() { return getCurrentPosition(); }
+        @Override public long getBufferedPosition() { return conv() ? offsetMs + super.getBufferedPosition() : super.getBufferedPosition(); }
+        @Override public long getContentBufferedPosition() { return getBufferedPosition(); }
+        @Override public long getDuration() { return conv() ? (long) (knownDur * 1000) : super.getDuration(); }
+        @Override public long getContentDuration() { return getDuration(); }
+        @Override public boolean isCurrentMediaItemSeekable() { return conv() || super.isCurrentMediaItemSeekable(); }
+        @Override public boolean isCurrentMediaItemDynamic() { return !conv() && super.isCurrentMediaItemDynamic(); }
+        @Override public boolean isCurrentMediaItemLive() { return !conv() && super.isCurrentMediaItemLive(); }
+        @Override public boolean isCommandAvailable(int command) {
+            if (conv() && (command == COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM || command == COMMAND_SEEK_BACK || command == COMMAND_SEEK_FORWARD)) return true;
+            return super.isCommandAvailable(command);
+        }
+        @Override public Commands getAvailableCommands() {
+            if (!conv()) return super.getAvailableCommands();
+            return super.getAvailableCommands().buildUpon().addAll(COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM, COMMAND_SEEK_BACK, COMMAND_SEEK_FORWARD).build();
+        }
+        @Override public Timeline getCurrentTimeline() { return conv() ? new FixedTimeline((long) (knownDur * 1_000_000)) : super.getCurrentTimeline(); }
+        @Override public void seekTo(long ms) { if (conv()) restartAt(ms); else super.seekTo(ms); }
+        @Override public void seekTo(int index, long ms) { if (conv()) restartAt(ms); else super.seekTo(index, ms); }
+        @Override public void seekBack() { if (conv()) restartAt(getCurrentPosition() - getSeekBackIncrement()); else super.seekBack(); }
+        @Override public void seekForward() { if (conv()) restartAt(getCurrentPosition() + getSeekForwardIncrement()); else super.seekForward(); }
+        private void restartAt(long ms) { start(Math.max(0, Math.min(ms, (long) (knownDur * 1000) - 2000))); }
+    }
+
+    /** A one-item timeline of a known length, used only while the server converts. */
+    private static final class FixedTimeline extends Timeline {
+        private final long durUs;
+        private static final Object UID = new Object();
+        FixedTimeline(long durUs) { this.durUs = durUs; }
+        @Override public int getWindowCount() { return 1; }
+        @Override public Window getWindow(int i, Window w, long defaultPositionProjectionUs) {
+            return w.set(UID, MediaItem.EMPTY, null, C.TIME_UNSET, C.TIME_UNSET, C.TIME_UNSET, true, false, null, 0, durUs, 0, 0, 0);
+        }
+        @Override public int getPeriodCount() { return 1; }
+        @Override public Period getPeriod(int i, Period p, boolean setIds) { return p.set(UID, UID, 0, durUs, 0); }
+        @Override public int getIndexOfPeriod(Object uid) { return UID.equals(uid) ? 0 : C.INDEX_UNSET; }
+        @Override public Object getUidOfPeriod(int i) { return UID; }
+    }
+}

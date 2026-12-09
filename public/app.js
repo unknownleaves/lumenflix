@@ -543,6 +543,7 @@ function viewPictures(list, i) {
   });
   document.addEventListener('keydown', key, true); addEventListener('resize', onResize); document.body.append(d); draw();
 }
+on(/^\/app\/play\/(\w+)$/, (m) => go('/title/' + m[1]));   // only seen if the Android app didn't take it
 on(/^\/folder\/(\w+)$/, async (m) => {
   render(loading(), '');
   const f = await api('/api/folder/' + m[1]);
@@ -648,6 +649,18 @@ function mountPlayer(it, startT) {
   // ---- when a file won't play: check what this browser supports, then try each fallback in turn ----
   const tried = new Set();
   const conv = () => S.server.convert || {};
+  // In the Android app (1.13+), files the browser engine can't play go to the app's own player, which uses the
+  // phone's video hardware: full quality, no conversion. VR/3D stay here (they need Lumenflix's VR viewer).
+  const appV = +((navigator.userAgent.match(/LumenflixApp\/1\.(\d+)/) || [])[1] || 0);
+  const nativeOK = appV >= 13 && !it.live && !it.vr?.label;
+  let handedOff = false;
+  function playInApp(t) {
+    if (handedOff) return 'native'; handedOff = true;
+    v.pause(); v.removeAttribute('src'); try { v.load(); } catch {}
+    location.href = `/app/play/${it.id}?t=${Math.floor(t || 0)}&dur=${Math.round(dur() || 0)}&title=${encodeURIComponent(it.title || '')}&conv=${conv().full ? 1 : 0}`;
+    setTimeout(exit, 400);
+    return 'native';
+  }
   const details = () => [(it.container || '').toUpperCase(), it.video ? `${(it.video.codec || '').toUpperCase()}${it.video.level ? ' level ' + (it.video.codec === 'h264' ? (it.video.level / 10).toFixed(1) : it.video.codec === 'hevc' ? (it.video.level / 30).toFixed(1) : it.video.level) : ''}${it.video.bits > 8 ? ' 10-bit' : ''}${it.video.w ? ` ${it.video.w}×${it.video.h}` : ''}${it.video.fps ? ' ' + it.video.fps + 'fps' : ''}` : '', it.vr?.label || '', it.audio?.[0] ? `${(it.audio[0].codec || '').toUpperCase()} sound` : ''].filter(Boolean).join(' · ');
   // Can this browser decode the picture at its real size? (VR files are often 5760×2880 or 8K, beyond many PC decoders)
   let sizeOK = true;
@@ -679,9 +692,10 @@ function mountPlayer(it, startT) {
     v.pause();
     let m = $('.msg', pl); if (!m) { m = document.createElement('div'); m.className = 'msg'; pl.append(m); }
     m.innerHTML = `<b style="font-size:18px">This video can’t play in this browser</b><p style="margin:0">${esc(reason)}</p>${details() ? `<p class="muted" style="margin:0;font-size:13px">File: ${esc(details())}${lastErr ? ` · Tried: ${esc(lastErr.tried.map((t) => ({ direct: 'as-is', remux: 'converted sound', convert: 'converted video' }[t] || t)).join(', '))} · Browser error ${lastErr.code ?? '?'} (${esc({ 1: 'stopped', 2: 'network', 3: 'decoding', 4: 'not supported' }[lastErr.code] || 'unknown')})` : ''}</p>` : ''}
-      <div class="row-h" style="justify-content:center">${admin ? '<button class="btn primary" id="mconv">Turn on video conversion and play</button>' : ''}<a class="btn" href="/stream/${it.id}?dl=1" download>Download file</a><button class="btn" id="mback">Go back</button></div>
+      <div class="row-h" style="justify-content:center">${nativeOK ? '<button class="btn primary" id="mnative">Play in the app’s player</button>' : ''}${admin ? '<button class="btn primary" id="mconv">Turn on video conversion and play</button>' : ''}<a class="btn" href="/stream/${it.id}?dl=1" download>Download file</a><button class="btn" id="mback">Go back</button></div>
       ${admin ? `<p class="muted" style="margin:0;font-size:13px">Conversion makes ${it.vr?.label ? 'a lower-resolution VR copy' : 'a 720p copy'} while you watch${S.server.convert?.hw ? ', using the NAS’s video chip, one video at a time.' : '. It uses more of the NAS’s processor, one video at a time.'} You can turn it off again in Settings.</p>` : !S.me.admin && S.server.hasFfmpeg && !conv().full ? '<p class="muted" style="margin:0;font-size:13px">Ask an admin to turn on video conversion in Settings.</p>' : ''}`;
     $('#mback').onclick = exit;
+    $('#mnative')?.addEventListener('click', () => playInApp(now()));
     $('#mconv')?.addEventListener('click', async () => {
       try { await api('/api/settings', { method: 'PUT', body: { allowFullConvert: true } }); } catch (e) { return toast(e.message); }
       S.server.convert = { ...conv(), full: true }; m.remove(); P.mode = 'convert'; tried.clear(); load(now()); toast('Converting while you watch…');
@@ -707,6 +721,7 @@ function mountPlayer(it, startT) {
   }
   v.addEventListener('error', async () => {
     if (it.live) return cantPlay('The live channel stopped or couldn’t be converted.');
+    if (nativeOK && !handedOff) return playInApp(now());
     tried.add(P.mode);
     const videoOK = browserCanPlayVideo();
     if (!tried.has('remux') && videoOK && conv().remux && P.mode === 'direct') { P.mode = 'remux'; toast('Switching to converted sound…'); return load(now()); }
@@ -719,12 +734,14 @@ function mountPlayer(it, startT) {
   // Safety net: sound plays but no picture arrives (the browser silently skipped an unsupported video track)
   v.addEventListener('playing', () => setTimeout(() => {
     if (!it.live && it.video && !v.paused && v.readyState >= 2 && v.videoWidth === 0 && !$('.msg', pl)) {
+      if (nativeOK) return playInApp(now());
       tried.add(P.mode); if (P.mode !== 'convert') tried.add('remux');
       if (!tried.has('convert') && conv().full) { P.mode = 'convert'; toast('No picture in this browser, converting the video…'); load(now()); }
       else { v.pause(); cantPlay(`Its picture is in a format this browser doesn\u2019t support${it.video?.codec === 'hevc' ? ' (HEVC/H.265 \u2014 Safari, Edge with the HEVC extension, and most TVs and phones can play it)' : ''}.`); }
     }
   }, 2000));
-  const precheck = () => { if (!it.live && P.mode !== 'convert' && !browserCanPlayVideo()) {
+  const precheck = (t) => { if (!it.live && P.mode !== 'convert' && !browserCanPlayVideo()) {
+    if (nativeOK) return playInApp(t);
     tried.add('direct'); tried.add('remux');
     if (conv().full) { P.mode = 'convert'; setTimeout(() => toast('This browser can’t play this video’s format, so the server is converting it.'), 300); }
     else setTimeout(() => cantPlay(!sizeOK ? tooBig() : `Its picture is in a format this browser doesn’t support${it.video?.codec === 'hevc' ? ' (HEVC/H.265 — Safari, Edge with the HEVC extension, and most TVs and phones can play it)' : ''}.`), 50);
@@ -903,7 +920,7 @@ function mountPlayer(it, startT) {
   if (P.mode === 'convert') toast('This video is being converted on the server, which uses more power.');
   if (plan.warn) toast(plan.warn);
   const pref = S.prefs.subLang; if (pref) { const s = it.subs.find((x) => x.lang === pref); if (s) setSub(s.key); }
-  checkSize().then(() => { precheck(); if (P.mode === 'convert') toast(it.vr?.label ? 'Converting this VR video for this browser…' : 'This video is being converted on the server.'); load(startT); }); pl.focus(); poke();
+  checkSize().then(() => { if (precheck(startT) === 'native') return; if (P.mode === 'convert') toast(it.vr?.label ? 'Converting this VR video for this browser…' : 'This video is being converted on the server.'); load(startT); }); pl.focus(); poke();
 }
 
 // ---------- search ----------

@@ -1,4 +1,5 @@
-// Lumenflix for Android: a small, dependency-free app around your own Lumenflix server.
+// Lumenflix for Android: a small app around your own Lumenflix server.
+// One library: Google's Media3 (ExoPlayer) video player, for files the phone's browser engine can't play.
 plugins {
     id 'com.android.application'
 }
@@ -43,4 +44,11 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
+
+    lint { checkReleaseBuilds false }
+}
+
+dependencies {
+    implementation 'androidx.media3:media3-exoplayer:1.5.1'
+    implementation 'androidx.media3:media3-ui:1.5.1'
 }

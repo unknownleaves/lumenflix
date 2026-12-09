@@ -34,5 +34,13 @@
                 <data android:scheme="lumenflix" android:host="pair" />
             </intent-filter>
         </activity>
+
+        <!-- Built-in video player (hardware decoding) for files the browser engine can't play. Not reachable from other apps. -->
+        <activity
+            android:name=".PlayerActivity"
+            android:exported="false"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
+            android:theme="@style/LumenflixTheme" />
     </application>
 </manifest>
