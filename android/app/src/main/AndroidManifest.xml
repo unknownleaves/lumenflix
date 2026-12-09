@@ -33,6 +33,15 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="lumenflix" android:host="pair" />
             </intent-filter>
+            <!-- Your UGREEN remote links (Docker › Lumenflix › Quick access). Opening them here lets the app use
+                 UGREEN's sign-in for the remote connection. Only UGREEN's ugdocker.link addresses, https only. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="*.ugdocker.link" />
+            </intent-filter>
         </activity>
 
         <!-- Built-in video player (hardware decoding) for files the browser engine can't play. Not reachable from other apps. -->

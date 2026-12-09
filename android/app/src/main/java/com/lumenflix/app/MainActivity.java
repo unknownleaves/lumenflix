@@ -80,6 +80,7 @@ public class MainActivity extends Activity {
     private String lastAddress = "";
     private TextView relayBar;
     private String relayPageInfo = "";
+    private boolean relayError;
     private long lastFailover;
     private WebCall webCall;
 
@@ -105,6 +106,7 @@ public class MainActivity extends Activity {
         watchNetwork();
         Uri link = getIntent() == null ? null : getIntent().getData();
         if (link != null && "lumenflix".equals(link.getScheme())) confirmLink(link);
+        else if (isUgreenLink(link)) openFromUgreen(link);
         else if (cfg.paired()) connect(null);
         else findServer();
     }
@@ -113,6 +115,46 @@ public class MainActivity extends Activity {
         super.onNewIntent(intent);
         Uri link = intent.getData();
         if (link != null && "lumenflix".equals(link.getScheme())) confirmLink(link);
+        else if (isUgreenLink(link)) openFromUgreen(link);
+    }
+
+    // ---------------------------------------------------------------- opened from the UGREEN app (Docker › Quick access)
+    static boolean isUgreenLink(Uri u) {
+        return u != null && "https".equals(u.getScheme()) && u.getHost() != null && u.getHost().toLowerCase(java.util.Locale.US).endsWith(".ugdocker.link");
+    }
+
+    /**
+     * The UGREEN app hands its link over with your UGREEN sign-in. Open it here so this app's browser keeps that sign-in,
+     * remember the address as your away-from-home route, then carry on (or ask for your Lumenflix password the first time).
+     */
+    private void openFromUgreen(Uri u) {
+        final String origin = "https://" + u.getHost() + (u.getPort() > 0 ? ":" + u.getPort() : "");
+        relayTries = 0;
+        relayLogin(origin, u.toString(), () -> {
+            if (cfg.paired()) {
+                List<String> r = new ArrayList<>(); r.add(origin);
+                cfg.mergeAddresses(new ArrayList<>(), r); cfg.save();
+                connect(null);
+            } else { lastAddress = origin; manualScreen(null); }
+        });
+    }
+
+    private void openLinkSettings() {
+        try {
+            Intent i = Build.VERSION.SDK_INT >= 31
+                ? new Intent(android.provider.Settings.ACTION_APP_OPEN_BY_DEFAULT_SETTINGS, Uri.parse("package:" + getPackageName()))
+                : new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName()));
+            startActivity(i);
+        } catch (Exception e) { Toast.makeText(this, "Open Settings › Apps › Lumenflix › Set as default", Toast.LENGTH_LONG).show(); }
+    }
+
+    private void addUgreenHelp(LinearLayout box) {
+        TextView t = body("Away from home with a UGREEN link? Let Lumenflix open UGREEN links, then open Lumenflix from the UGREEN app (Docker › Lumenflix › Quick access). UGREEN only lets in visitors coming from its app.");
+        t.setTextSize(14);
+        box.addView(t);
+        Button b = button("Let UGREEN links open in Lumenflix", false);
+        b.setOnClickListener(v -> openLinkSettings());
+        box.addView(b);
     }
 
     @Override protected void onPause() { super.onPause(); if (web != null) web.onPause(); CookieManager.getInstance().flush(); }
@@ -177,6 +219,7 @@ public class MainActivity extends Activity {
         Button again = button("Try again", true);
         again.setOnClickListener(v -> findServer());
         box.addView(again);
+        addUgreenHelp(box);
         Button manual = button("Type the address instead", false);
         manual.setOnClickListener(v -> manualScreen(null));
         box.addView(manual);
@@ -416,7 +459,9 @@ public class MainActivity extends Activity {
 
     // ---------------------------------------------------------------- signing in through a relay's own page
     /** Shows the link in the app's browser so its service (for example UGREEN's) can do its own sign-in; when Lumenflix answers, carry on. */
-    private void relayLogin(String url, Runnable done) {
+    private void relayLogin(String url, Runnable done) { relayLogin(url, url + "/", done); }
+
+    private void relayLogin(String url, String firstPage, Runnable done) {
         relayHost = Net.hostOf(url);
         relayDone = done;
         if (web == null) web = makeWebView();
@@ -428,7 +473,7 @@ public class MainActivity extends Activity {
         TextView bar = body("Opening " + relayHost + "… If your link’s service asks you to sign in, do it here; the app carries on by itself.");
         relayBar = bar;
         final String watching = relayHost;
-        ui.postDelayed(() -> { if (watching.equals(relayHost) && relayBar != null) relayStatus("Still waiting (" + (web != null && web.getUrl() != null ? Uri.parse(web.getUrl()).getHost() : "nothing loaded") + ", " + (web != null ? web.getProgress() : 0) + "%): " + watching + " isn’t answering this phone. Page: " + relayPageInfo + ". Try opening the same link in Chrome on this phone. If it doesn’t open there either, the link is blocked on this network."); }, 20000);
+        ui.postDelayed(() -> { if (watching.equals(relayHost) && relayBar != null && !relayError) relayStatus("Still waiting (" + (web != null && web.getUrl() != null ? Uri.parse(web.getUrl()).getHost() : "nothing loaded") + ", " + (web != null ? web.getProgress() : 0) + "%): " + watching + " isn’t letting this phone in. Page: " + relayPageInfo + ". UGREEN links only work when opened from the UGREEN app: open Docker › Lumenflix › Quick access there (after allowing Lumenflix to open UGREEN links)."); }, 20000);
         bar.setTextSize(13); bar.setPadding(dp(16), dp(10), dp(16), dp(10));
         col.addView(bar, new LinearLayout.LayoutParams(-1, -2));
         col.addView(web, new LinearLayout.LayoutParams(-1, 0, 1f));
@@ -439,7 +484,8 @@ public class MainActivity extends Activity {
         root.addView(col, new FrameLayout.LayoutParams(-1, -1));
         web.setBackgroundColor(Color.WHITE);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
-        web.loadUrl(url + "/");
+        relayError = false;
+        web.loadUrl(firstPage);
     }
 
     private void relayInfo(String msg) {
@@ -450,6 +496,7 @@ public class MainActivity extends Activity {
 
     private void relayStatus(String msg) {
         if (relayBar == null) return;
+        relayError = true;
         relayBar.setText(msg);
         relayBar.setTextColor(Color.parseColor("#FF8A80"));
     }
