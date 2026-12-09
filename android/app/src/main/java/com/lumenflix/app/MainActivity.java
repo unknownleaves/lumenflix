@@ -81,6 +81,19 @@ public class MainActivity extends Activity {
     private TextView relayBar;
     private String relayPageInfo = "";
     private boolean relayError;
+    private final List<String> relayLog = new ArrayList<>();   // what the link did, shown when it won't let us in
+
+    private void relayEvent(String e) {
+        if (relayHost == null) return;
+        if (relayLog.size() >= 8) relayLog.remove(0);
+        relayLog.add(e);
+    }
+
+    private static String brief(Uri u) {
+        if (u == null) return "?";
+        String p = u.getPath() == null ? "" : u.getPath();
+        return u.getScheme() + "://" + u.getHost() + (u.getPort() > 0 ? ":" + u.getPort() : "") + (p.length() > 24 ? p.substring(0, 24) + "…" : p) + (u.getQuery() != null ? "?…" : "");
+    }
     private long lastFailover;
     private WebCall webCall;
 
@@ -473,7 +486,7 @@ public class MainActivity extends Activity {
         TextView bar = body("Opening " + relayHost + "… If your link’s service asks you to sign in, do it here; the app carries on by itself.");
         relayBar = bar;
         final String watching = relayHost;
-        ui.postDelayed(() -> { if (watching.equals(relayHost) && relayBar != null && !relayError) relayStatus("Still waiting (" + (web != null && web.getUrl() != null ? Uri.parse(web.getUrl()).getHost() : "nothing loaded") + ", " + (web != null ? web.getProgress() : 0) + "%): " + watching + " isn’t letting this phone in. Page: " + relayPageInfo + ". UGREEN links only work when opened from the UGREEN app: open Docker › Lumenflix › Quick access there (after allowing Lumenflix to open UGREEN links)."); }, 20000);
+        ui.postDelayed(() -> { if (watching.equals(relayHost) && relayBar != null && !relayError) relayStatus("Still waiting (" + (web != null && web.getUrl() != null ? Uri.parse(web.getUrl()).getHost() : "nothing loaded") + ", " + (web != null ? web.getProgress() : 0) + "%): " + watching + " isn’t letting this phone in. Page: " + relayPageInfo + ". Steps: " + String.join(" → ", relayLog) + ". UGREEN links only work when opened from the UGREEN app: open Docker › Lumenflix › Quick access there (after allowing Lumenflix to open UGREEN links)."); }, 20000);
         bar.setTextSize(13); bar.setPadding(dp(16), dp(10), dp(16), dp(10));
         col.addView(bar, new LinearLayout.LayoutParams(-1, -2));
         col.addView(web, new LinearLayout.LayoutParams(-1, 0, 1f));
@@ -485,6 +498,8 @@ public class MainActivity extends Activity {
         web.setBackgroundColor(Color.WHITE);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
         relayError = false;
+        relayLog.clear();
+        relayEvent("open " + brief(Uri.parse(firstPage)));
         web.loadUrl(firstPage);
     }
 
@@ -497,7 +512,7 @@ public class MainActivity extends Activity {
     private void relayStatus(String msg) {
         if (relayBar == null) return;
         relayError = true;
-        relayBar.setText(msg);
+        relayBar.setText(msg + (relayLog.isEmpty() ? "" : "\nSteps: " + String.join(" → ", relayLog)));
         relayBar.setTextColor(Color.parseColor("#FF8A80"));
     }
 
@@ -562,7 +577,7 @@ public class MainActivity extends Activity {
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
                 Uri u = req.getUrl();
                 if ("lumenflix".equals(u.getScheme())) { confirmLink(u); return true; }
-                if (relayHost != null) return !"https".equals(u.getScheme());   // relay sign-in pages: secure pages only
+                if (relayHost != null) { boolean block = !"https".equals(u.getScheme()); relayEvent((req.isRedirect() ? "redirect " : "go ") + brief(u) + (block ? " (blocked: not https)" : "")); return block; }   // relay sign-in pages: secure pages only
                 if (sameServer(u)) {
                     if ("/app/signout".equals(u.getPath())) { signOut(); return true; }
                     if (u.getPath() != null && u.getPath().startsWith("/app/play/")) { playNative(u); return true; }
@@ -577,7 +592,7 @@ public class MainActivity extends Activity {
             @Override public void onReceivedSslError(WebView v, SslErrorHandler h, SslError err) {
                 // Only your NAS's own certificate, on a home address, and only the exact one we paired with.
                 String fp = certFingerprint(err.getCertificate());
-                if (relayHost != null && !Net.isHomeUrl(err.getUrl())) { h.cancel(); relayStatus("The link’s security certificate wasn’t accepted (error " + err.getPrimaryError() + "). For your safety the app won’t continue."); return; }
+                if (relayHost != null && !Net.isHomeUrl(err.getUrl())) { relayEvent("certificate error " + err.getPrimaryError()); h.cancel(); relayStatus("The link’s security certificate wasn’t accepted (error " + err.getPrimaryError() + "). For your safety the app won’t continue."); return; }
                 if (Net.isHomeUrl(err.getUrl()) && !cfg.certFp.isEmpty() && cfg.certFp.equals(fp)) h.proceed();
                 else { h.cancel(); if (Net.isHomeUrl(err.getUrl())) ui.post(() -> offlineScreen("Your NAS’s security certificate changed, so the app stopped for your safety. Connect once from outside your home (or sign out and in again) to accept the new one.")); }
             }
@@ -590,6 +605,7 @@ public class MainActivity extends Activity {
             }
 
             @Override public void onReceivedError(WebView v, WebResourceRequest req, android.webkit.WebResourceError err) {
+                if (relayHost != null) relayEvent("error " + err.getErrorCode() + " " + err.getDescription() + " @" + brief(req.getUrl()));
                 if (relayHost != null && req.isForMainFrame()) { relayStatus("Couldn’t open " + req.getUrl().getHost() + ": " + err.getDescription() + " (" + err.getErrorCode() + ")"); return; }
                 // The page couldn't load at all (you left home, the link dropped...): try the other way in.
                 if (relayHost == null && req.isForMainFrame() && sameServer(req.getUrl())) {
@@ -602,7 +618,7 @@ public class MainActivity extends Activity {
             }
 
             @Override public void onPageStarted(WebView v, String url, android.graphics.Bitmap icon) {
-                if (relayHost != null) relayInfo("Loading " + Uri.parse(url).getHost() + "…");
+                if (relayHost != null) { relayEvent("load " + brief(Uri.parse(url))); relayInfo("Loading " + Uri.parse(url).getHost() + "…"); }
             }
 
             @Override public void onPageFinished(WebView v, String url) {
@@ -616,11 +632,13 @@ public class MainActivity extends Activity {
             }
 
             @Override public void onReceivedHttpError(WebView v, WebResourceRequest req, android.webkit.WebResourceResponse resp) {
+                if (relayHost != null && req.isForMainFrame()) relayEvent("HTTP " + resp.getStatusCode());
                 if (relayHost != null && req.isForMainFrame() && resp.getStatusCode() >= 400 && resp.getStatusCode() != 401) relayStatus(req.getUrl().getHost() + " answered with error " + resp.getStatusCode() + " " + resp.getReasonPhrase());
                 if (relayHost == null && req.isForMainFrame() && resp.getStatusCode() == 401) ui.post(() -> connect(null));
             }
 
             @Override public boolean onRenderProcessGone(WebView v, RenderProcessGoneDetail d) {
+                relayEvent("page crashed");
                 root.removeView(v); v.destroy(); web = null;
                 ui.post(() -> connect(null));
                 return true;
@@ -641,6 +659,7 @@ public class MainActivity extends Activity {
 
         w.setDownloadListener((url, ua, disposition, mime, length) -> {
             Uri u = Uri.parse(url);
+            if (relayHost != null) { relayEvent("got a file instead of a page (" + mime + ", " + length + " bytes) @" + brief(u)); return; }
             if (!sameServer(u)) return;
             download(url, URLUtil.guessFileName(url, disposition, mime), mime);
         });
