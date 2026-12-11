@@ -40,6 +40,8 @@ const I = {
   down: (s) => sv('<path d="M12 3v12M7 10l5 5 5-5M4 21h16"/>', s),
   thumbDown: (s) => sv('<path d="M7 14V3H4v11zM7 14l4 7a2 2 0 002-2v-4h5a2 2 0 002-2l-1-7a2 2 0 00-2-2H7"/>', s),
   thumbUp: (s) => sv('<path d="M7 10v11H4V10zM7 10l4-7a2 2 0 012 2v4h5a2 2 0 012 2l-1 7a2 2 0 01-2 2H7"/>', s),
+  star: (s) => sv('<path d="M12 3l2.8 5.7 6.2.9-4.5 4.4 1 6.2L12 17.3 6.5 20.2l1-6.2L3 9.6l6.2-.9z"/>', s),
+  starOn: (s) => sv('<path d="M12 3l2.8 5.7 6.2.9-4.5 4.4 1 6.2L12 17.3 6.5 20.2l1-6.2L3 9.6l6.2-.9z"/>', s, true),
   heart: (s) => sv('<path d="M12 20s-7-4.5-7-10a4 4 0 017-2.6A4 4 0 0119 10c0 5.5-7 10-7 10z"/>', s),
   share: (s) => sv('<path d="M4 12v7h16v-7M12 3v12M7 8l5-5 5 5"/>', s),
   cast: (s) => sv('<path d="M3 8V6a2 2 0 012-2h14a2 2 0 012 2v12a2 2 0 01-2 2h-6"/><path d="M3 12a8 8 0 018 8M3 16a4 4 0 014 4"/>', s),
@@ -108,6 +110,7 @@ function wideCard(i, opts = {}) {
   const [bg, fg] = pal(i.showId || i.id);
   const p = i.progress; const pct = p && p.dur && !p.done ? Math.min(100, 100 * p.pos / p.dur) : 0;
   const name = i.type === 'episode' ? i.showTitle : i.title;
+  if (i.type === 'folder') return `<a class="wide" href="/folder/${i.id}" aria-label="Open folder ${esc(i.title)}"><div class="thumb" style="--c:${bg};--f:${fg}"><span class="ph-title" style="font-size:18px">${esc(i.title)}</span>${imgTag(i.thumb)}</div><div class="line"><span>${esc(i.title)}</span><span class="muted">${esc(i.where ? i.where + ' · ' : '')}${i.videoCount} video${i.videoCount === 1 ? '' : 's'}</span></div></a>`;
   const sub = i.type === 'episode' ? (i.private ? `${where(i)} · ${i.title}` : `${epCode(i)} · ${i.title}`) : i.type === 'video' ? i.album : i.type === 'show' ? `${i.episodeCount} video${i.episodeCount === 1 ? '' : 's'}` : i.year;
   const left = p && p.dur && !p.done ? `${Math.max(1, Math.round((p.dur - p.pos) / 60))}m left` : fmtRun(i.runtime);
   const href = opts.href || (i.type === 'show' ? `/title/${i.id}` : `/watch/${i.id}`);
@@ -126,6 +129,31 @@ function removable(card, i) {
   const name = i.type === 'episode' ? i.showTitle : i.title;
   return `<div class="cwcard" data-cw="${i.id}">${card}<button class="cwx" data-cwx="${i.id}" aria-label="Remove ${esc(name)} from Continue watching" title="Remove from Continue watching">${I.plus(18).replace('<svg', '<svg style="transform:rotate(45deg)"')}</button></div>`;
 }
+// Favorites and ratings anywhere on the page (folder tiles, folder pages, the player)
+document.addEventListener('click', async (e) => {
+  const fav = e.target.closest('[data-fav]');
+  if (fav) {
+    e.preventDefault(); e.stopPropagation();
+    try {
+      const r = await post('/api/list/' + fav.dataset.fav);
+      $$(`[data-fav="${fav.dataset.fav}"]`).forEach((b) => {
+        b.classList.toggle('on', r.inList); b.setAttribute('aria-pressed', r.inList);
+        b.innerHTML = b.dataset.favbtn ? (r.inList ? I.starOn(18) : I.star(18)) + 'Favorite' : b.classList.contains('pib') ? (r.inList ? I.starOn(24) : I.star(24)) : (r.inList ? I.starOn(18) : I.star(18));
+      });
+      toast(r.inList ? 'Added to Favorites' : 'Removed from Favorites');
+    } catch (er) { toast(er.message); }
+    return;
+  }
+  const fr = e.target.closest('[data-frate]');
+  if (fr) {
+    e.preventDefault();
+    try {
+      const r = await post('/api/rate/' + fr.dataset.rid, { r: +fr.dataset.frate });
+      $$(`[data-frate][data-rid="${fr.dataset.rid}"]`).forEach((x) => { const on = +x.dataset.frate === r.myRating; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); });
+      toast(r.myRating === 2 ? 'Loved it' : r.myRating === 1 ? 'Liked' : r.myRating === -1 ? 'Got it: not for you' : 'Rating removed');
+    } catch (er) { toast(er.message); }
+  }
+}, true);
 document.addEventListener('click', async (e) => {
   const b = e.target.closest('[data-cwx]'); if (!b) return;
   e.preventDefault(); e.stopPropagation();
@@ -396,7 +424,7 @@ on(/^\/title\/(\w+)$/, async (m, q) => {
           <a class="btn primary" href="${playHref}">${I.play()}${esc(playLabel)}</a>
           ${resume && resume.pos > 30 ? `<a class="btn" href="/watch/${resume.id}">Start from the beginning</a>` : ''}
           ${it.hasTrailer ? `<button class="btn" id="trailer">Trailer</button>` : ''}
-          <button class="btn ${it.inList ? 'on' : ''}" id="list" aria-pressed="${it.inList}">${it.inList ? I.check(18) + 'In My List' : I.plus(18) + 'My List'}</button>
+          <button class="btn ${it.inList ? 'on' : ''}" id="list" aria-pressed="${it.inList}">${it.inList ? I.starOn(18) + 'Favorite' : I.star(18) + 'Favorite'}</button>
           <div class="rate" role="group" aria-label="Rate this">${[[-1, I.thumbDown(18), 'Not for me'], [1, I.thumbUp(18), 'I like this'], [2, I.heart(18), 'Love this']].map(([r, ic, l]) => `<button class="iconbtn ${it.myRating === r ? 'on' : ''}" data-rate="${r}" aria-label="${l}" aria-pressed="${it.myRating === r}" title="${l}" style="${it.myRating === r ? 'background:var(--accent);color:var(--on-accent);border-color:var(--accent)' : ''}">${ic}</button>`).join('')}</div>
           <button class="iconbtn" id="watched" aria-label="Mark as watched" title="Mark as watched">${I.check(20)}</button>
           ${fileItem ? `<a class="iconbtn" href="/stream/${it.id}?dl=1" download aria-label="Download file" title="Download to this device">${I.down(20)}</a>` : ''}
@@ -419,7 +447,7 @@ on(/^\/title\/(\w+)$/, async (m, q) => {
       <dt>Playback</dt><dd style="color:${it.playback.mode === 'direct' ? 'var(--ok)' : 'var(--accent)'}">${it.playback.mode === 'direct' ? 'Plays straight from the file' : it.playback.mode === 'remux' ? 'Sound is converted while playing (light)' : 'Video is converted while playing (heavy)'}</dd>
     </dl>${it.playback.warn ? `<p class="muted" style="margin:0;font-size:13px">${esc(it.playback.warn)}</p>` : ''}</aside>` : ''}
     </div></div>`, '', it.title);
-  $('#list').onclick = async (e) => { const r = await post('/api/list/' + it.id); const b = e.currentTarget; b.classList.toggle('on', r.inList); b.setAttribute('aria-pressed', r.inList); b.innerHTML = r.inList ? I.check(18) + 'In My List' : I.plus(18) + 'My List'; toast(r.inList ? 'Added to My List' : 'Removed from My List'); };
+  $('#list').onclick = async (e) => { const r = await post('/api/list/' + it.id); const b = e.currentTarget; b.classList.toggle('on', r.inList); b.setAttribute('aria-pressed', r.inList); b.innerHTML = (r.inList ? I.starOn(18) : I.star(18)) + 'Favorite'; toast(r.inList ? 'Added to Favorites' : 'Removed from Favorites'); };
   $$('[data-rate]').forEach((b) => b.onclick = async () => { const r = await post('/api/rate/' + it.id, { r: +b.dataset.rate }); $$('[data-rate]').forEach((x) => { const onx = +x.dataset.rate === r.myRating; x.setAttribute('aria-pressed', onx); x.style.cssText = onx ? 'background:var(--accent);color:var(--on-accent);border-color:var(--accent)' : ''; }); toast(r.myRating === 2 ? 'Loved it — we’ll find more like this' : r.myRating ? 'Thanks, noted' : 'Rating removed'); });
   $('#watched').onclick = async () => { await post('/api/watched/' + it.id, { watched: true }); toast('Marked as watched'); route(); };
   $('#trbtn')?.addEventListener('click', async () => {
@@ -440,12 +468,12 @@ on(/^\/title\/(\w+)$/, async (m, q) => {
 const counts = (f) => [f.videoCount ? `${f.videoCount} video${f.videoCount === 1 ? '' : 's'}` : '', f.pictureCount ? `${f.pictureCount} picture${f.pictureCount === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ') || 'Empty';
 function folderBody(f) {
   const [bg, fg] = pal(f.showId);
-  return `${f.folders.length ? `<section class="stack"><h2 style="font-size:24px">Folders</h2><div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(240px,1fr))">${f.folders.map((c) => `<a class="wide" href="/folder/${c.id}" aria-label="Open folder ${esc(c.name)}">
+  return `${f.folders.length ? `<section class="stack"><h2 style="font-size:24px">Folders</h2><div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(240px,1fr))">${f.folders.map((c) => `<div class="tilewrap"><button class="favdot ${c.inList ? 'on' : ''}" data-fav="${c.id}" aria-pressed="${!!c.inList}" aria-label="${c.inList ? 'Remove from' : 'Add to'} Favorites: ${esc(c.name)}" title="Favorite">${c.inList ? I.starOn(18) : I.star(18)}</button><a class="wide" href="/folder/${c.id}" aria-label="Open folder ${esc(c.name)}">
       <div class="thumb" style="--c:${bg};--f:${fg}"><span class="ph-title" style="font-size:18px">${esc(c.name)}</span>${imgTag(c.thumb)}</div>
-      <div class="line"><span>${esc(c.name)}</span><span class="muted">${esc(counts(c))}</span></div></a>`).join('')}</div></section>` : ''}
-    ${f.videos.length ? `<section class="stack"><h2 style="font-size:24px">Videos</h2><div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(240px,1fr))">${f.videos.map((e) => { const p = e.progress; const pct = p && p.dur ? (p.done ? 100 : 100 * p.pos / p.dur) : 0; const left = p && p.dur && !p.done && p.pos > 30 ? `${Math.max(1, Math.round((p.dur - p.pos) / 60))}m left` : p?.done ? 'Watched' : fmtRun(e.runtime); return `<a class="wide" href="/watch/${e.id}${p && !p.done && p.pos > 30 ? '?t=' + Math.floor(p.pos) : ''}" aria-label="Play ${esc(e.title)}">
+      <div class="line"><span>${esc(c.name)}</span><span class="muted">${esc(counts(c))}</span></div></a></div>`).join('')}</div></section>` : ''}
+    ${f.videos.length ? `<section class="stack"><h2 style="font-size:24px">Videos</h2><div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(240px,1fr))">${f.videos.map((e) => { const p = e.progress; const pct = p && p.dur ? (p.done ? 100 : 100 * p.pos / p.dur) : 0; const left = p && p.dur && !p.done && p.pos > 30 ? `${Math.max(1, Math.round((p.dur - p.pos) / 60))}m left` : p?.done ? 'Watched' : fmtRun(e.runtime); return `<div class="tilewrap"><button class="favdot ${e.inList ? 'on' : ''}" data-fav="${e.id}" aria-pressed="${!!e.inList}" aria-label="${e.inList ? 'Remove from' : 'Add to'} Favorites: ${esc(e.title)}" title="Favorite">${e.inList ? I.starOn(18) : I.star(18)}</button><a class="wide" href="/watch/${e.id}${p && !p.done && p.pos > 30 ? '?t=' + Math.floor(p.pos) : ''}" aria-label="Play ${esc(e.title)}">
       <div class="thumb" style="--c:${bg};--f:${fg}"><span class="ph-title" style="font-size:16px">${esc(e.title)}</span>${imgTag(e.thumb)}${pct ? `<div class="bar"><i style="width:${pct}%"></i></div>` : ''}</div>
-      <div class="line"><span>${esc(e.title)}</span><span class="muted">${esc(left || '')}</span></div></a>`; }).join('')}</div></section>` : ''}
+      <div class="line"><span>${esc(e.title)}</span><span class="muted">${esc(left || '')}</span></div></a></div>`; }).join('')}</div></section>` : ''}
     ${f.pictures.length ? `<section class="stack"><h2 style="font-size:24px">Pictures</h2><div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px">${f.pictures.map((p, n) => `<button class="pic" data-pic="${n}" aria-label="View picture ${esc(p.name)}" style="aspect-ratio:1;border:none;padding:0;border-radius:10px;overflow:hidden;background:${bg};cursor:pointer;position:relative">${imgTag(p.thumb, p.name).replace('<img ', '<img style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover" ')}</button>`).join('')}</div></section>` : ''}
     ${!f.folders.length && !f.videos.length && !f.pictures.length ? `<div class="empty">This folder is empty.</div>` : ''}`;
 }
@@ -560,7 +588,9 @@ on(/^\/folder\/(\w+)$/, async (m) => {
   const crumbs = [lib ? `<a href="${libHref(lib)}">${esc(lib.name)}</a>` : '', ...f.crumbs.map((c, n) => n === f.crumbs.length - 1 ? `<span aria-current="page" style="color:var(--text)">${esc(c.name)}</span>` : `<a href="${c.root ? '/title/' + f.showId : '/folder/' + c.id}">${esc(c.name)}</a>`)].filter(Boolean).join('<span aria-hidden="true">›</span>');
   render(`<div class="wrap"><nav aria-label="Folder path" class="meta" style="font-size:15px">${crumbs}</nav>
     <div class="row-h" style="gap:20px"><h1 style="font-size:clamp(32px,4vw,52px);letter-spacing:-1px">${esc(f.name)}</h1><span class="muted">${esc(counts(f))}</span><span class="spacer"></span>
-      ${f.firstVideo ? `<a class="btn primary" href="/watch/${f.firstVideo}">${I.play()}Play</a>` : ''}</div>
+      ${f.firstVideo ? `<a class="btn primary" href="/watch/${f.firstVideo}">${I.play()}Play</a>` : ''}
+      <button class="btn ${f.inList ? 'on' : ''}" data-fav="${f.id}" data-favbtn="1" aria-pressed="${!!f.inList}">${f.inList ? I.starOn(18) : I.star(18)}Favorite</button>
+      <div class="rate" role="group" aria-label="Rate this folder">${[[-1, I.thumbDown(18), 'Not for me'], [1, I.thumbUp(18), 'I like this'], [2, I.heart(18), 'Love this']].map(([r, ic, l]) => `<button class="iconbtn ${f.myRating === r ? 'on' : ''}" data-frate="${r}" data-rid="${f.id}" aria-label="${l}" aria-pressed="${f.myRating === r}" title="${l}">${ic}</button>`).join('')}</div></div>
     ${folderBody(f)}</div>`, lib ? libHref(lib) : '', f.name);
   bindFolder(f);
 });
@@ -584,6 +614,7 @@ function mountPlayer(it, startT) {
       <div class="shade-t"></div><div class="shade-b"></div>
       <div class="ptop"><button class="pib" id="pback" aria-label="Back">${I.back(26)}</button>
         <div class="ptitle"><b>${esc(title)}</b><span class="soft" style="font-size:15px">${esc(sub)}</span></div>
+        ${it.live ? '' : (() => { const fid = it.type === 'episode' && !it.private ? it.showId : it.id, on = it.type === 'episode' && !it.private ? it.showInList : it.inList; return `<button class="pib ${on ? 'on' : ''}" data-fav="${fid}" aria-pressed="${!!on}" aria-label="Favorite" title="Favorite">${on ? I.starOn(24) : I.star(24)}</button>`; })()}
         <button class="ppill" id="pzoom" hidden aria-label="Reset zoom"></button><span class="chipinfo hide-phone" id="pmode"></span></div>
       <button class="skip" id="skip" hidden>Skip intro</button>
       <div class="upnext" id="upnext" hidden></div>
@@ -593,7 +624,7 @@ function mountPlayer(it, startT) {
         <div class="pctrl">
           <button class="pib" id="pplay" aria-label="Play">${I.play(24)}</button>
           ${it.live ? '' : `<button class="pib" id="prew" aria-label="Back 10 seconds">${I.rew(26)}</button><button class="pib" id="pfwd" aria-label="Forward 10 seconds">${I.fwd(26)}</button>`}
-          <button class="pib" id="pmute" aria-label="Mute">${I.vol(26)}</button>
+          <span class="pvol"><button class="pib" id="pmute" aria-label="Mute">${I.vol(26)}</button><input type="range" id="pvolr" min="0" max="200" step="5" value="100" aria-label="Volume" title="Volume (↑ ↓ keys). Past 100% boosts quiet videos."><span class="pvoll hide-phone" id="pvoll">100%</span></span>
           <span class="spacer"></span>
           ${it.live ? '' : `<button class="ppill hide-phone" id="pmoment">${I.mark(18)}Save moment</button><button class="ppill" id="prepeat" aria-label="Repeat: off" title="Repeat: off › once › always">${I.repeat(18)}<span>Repeat</span></button><button class="ppill" id="pspeed" aria-label="Playback speed">1×</button>`}
           ${it.type === 'episode' ? `<button class="pib" id="peps" aria-label="${it.private ? 'All videos in this folder' : 'Episodes'}">${I.eps(26)}</button>` : ''}
@@ -818,7 +849,32 @@ function mountPlayer(it, startT) {
   $('#pplay').onclick = () => v.paused ? v.play() : v.pause();
   $('#prew') && ($('#prew').onclick = () => seekTo(now() - 10));
   $('#pfwd') && ($('#pfwd').onclick = () => seekTo(now() + 10));
-  $('#pmute').onclick = () => { v.muted = !v.muted; $('#pmute').innerHTML = v.muted ? I.mute(26) : I.vol(26); };
+  // ----- volume: 0–100% is the video's own volume; 100–200% boosts quiet videos (not on iPhone/iPad, which only use the side buttons)
+  const volR = $('#pvolr'), volL = $('#pvoll');
+  let vol = Math.max(0, Math.min(200, +(store.get('vol', 100)))), boost = null;
+  const canSetVolume = (() => { try { const o = v.volume; v.volume = 0.5; const ok = v.volume === 0.5; v.volume = o; return ok; } catch { return false; } })();
+  const canBoost = canSetVolume && !useHLS && !!(window.AudioContext || window.webkitAudioContext);
+  if (!canSetVolume) { volR.hidden = true; volL.hidden = true; }
+  if (!canBoost) volR.max = 100;
+  const applyVol = (show) => {
+    vol = Math.max(0, Math.min(canBoost ? 200 : 100, vol));
+    v.volume = Math.min(1, vol / 100);
+    if (vol > 100 && canBoost && !boost) {
+      try { const Ctx = window.AudioContext || window.webkitAudioContext, ctx = new Ctx(), src = ctx.createMediaElementSource(v), g = ctx.createGain(); src.connect(g).connect(ctx.destination); boost = { ctx, g }; } catch { boost = { failed: true }; }
+    }
+    if (boost?.g) { boost.g.gain.value = Math.max(1, vol / 100); if (boost.ctx.state === 'suspended') boost.ctx.resume().catch(() => {}); }
+    volR.value = vol; volL.textContent = v.muted ? 'Muted' : vol + '%';
+    volR.style.setProperty('--p', (vol / volR.max * 100) + '%');
+    $('#pmute').innerHTML = v.muted || vol === 0 ? I.mute(26) : I.vol(26);
+    $('#pmute').setAttribute('aria-label', v.muted ? 'Unmute' : 'Mute');
+    store.set('vol', vol);   // the level is remembered; mute isn't (a new video never starts silent by surprise)
+    if (show) osd(v.muted ? 'Muted' : `Volume ${vol}%`);
+  };
+  const osd = (t) => { let o = $('#posd', pl); if (!o) { o = document.createElement('div'); o.id = 'posd'; o.className = 'posd'; pl.append(o); } o.textContent = t; o.hidden = false; clearTimeout(o._t); o._t = setTimeout(() => { o.hidden = true; }, 1200); };
+  volR.oninput = () => { vol = +volR.value; if (v.muted && vol > 0) v.muted = false; applyVol(false); };
+  const nudgeVol = (d) => { if (v.muted) v.muted = false; vol += d; applyVol(true); };
+  applyVol(false);
+  $('#pmute').onclick = () => { v.muted = !v.muted; if (!v.muted && vol === 0) vol = 50; applyVol(true); };
   $('#skip').onclick = () => seekTo(it.intro.introEnd);
   $('#pnext') && ($('#pnext').onclick = playNext);
   $('#peps') && ($('#peps').onclick = () => { report(true); go(it.private && it.folderId ? '/folder/' + it.folderId : '/title/' + it.showId + '?s=' + it.season); });
@@ -862,6 +918,7 @@ function mountPlayer(it, startT) {
     else if ((k === 'ArrowLeft' || k === 'ArrowRight') && (e.target === pl || e.target === v || e.target === document.body || e.target === seek)) { e.preventDefault(); seekTo(now() + (k === 'ArrowLeft' ? -10 : 10)); }
     else if (k === 'f') $('#pfull').click();
     else if (k === 'm') $('#pmute').click();
+    else if ((k === 'ArrowUp' || k === 'ArrowDown') && !e.shiftKey && e.target.tagName !== 'SELECT' && !(e.target.tagName === 'INPUT' && e.target !== seek && e.target !== volR)) { e.preventDefault(); nudgeVol(k === 'ArrowUp' ? 5 : -5); }
     else if (k === 'Escape' || k === 'Backspace' && e.target.tagName !== 'INPUT') { if (!pop.hidden) { pop.hidden = true; return; } if (!document.fullscreenElement) { e.preventDefault(); exit(); } }
   };
   document.addEventListener('keydown', keys);
@@ -1002,7 +1059,7 @@ on(/^\/my$/, async () => {
       <div class="stack" style="gap:4px;flex:1"><h1 style="font-size:34px">${esc(me.name)}’s Lumenflix</h1><span class="muted" style="font-size:14px">Everything you’ve saved, started and asked to be reminded about</span></div>
       <a class="btn small" href="/downloads">${I.down(18)}Downloads</a><a class="btn small" href="/profiles">Switch profile</a><a class="btn small" href="/settings">Settings</a></div>
     ${d.continue.length ? row({ id: 'c', title: 'Continue watching', kind: 'wide', items: d.continue }) : ''}
-    <section class="rowsec"><div class="rowhead"><h2>My List</h2></div>${d.list.length ? `<div class="scroller">${d.list.map((i) => posterCard(i)).join('')}</div>` : `<div class="empty">Add shows and movies with the <b>+ My List</b> button.</div>`}</section>
+    <section class="rowsec"><div class="rowhead"><h2>Favorites</h2></div>${d.list.length ? `<div class="scroller">${d.list.map((i) => posterCard(i)).join('')}</div>` : `<div class="empty">Add shows and movies with the <b>☆ Favorite</b> button.</div>`}</section>
     <div class="two">
       <section class="panel stack"><h2 style="font-size:20px">Remind me</h2>
         ${d.reminders.length ? d.reminders.map((r) => `<div class="lrow"><span class="grow"><b style="font-weight:500">${esc(r.title)}</b><span class="muted" style="font-size:13px">${r.status === 'arrived' ? 'Now on your server' : 'Requested ' + ago(r.at) + (r.expected ? ' · expected ' + esc(r.expected) : '')}</span></span>${r.status === 'arrived' ? `<a class="btn small primary" href="/title/${r.itemId}">Watch</a>` : ''}<button class="iconbtn" data-unremind="${r.id}" aria-label="Stop reminding me" style="color:var(--accent)">${I.bell(18)}</button></div>`).join('') : `<p class="muted" style="margin:0">Request something in <a href="/new" style="color:var(--accent)">New &amp; Hot</a> and we’ll tell you when it lands.</p>`}
@@ -1063,7 +1120,7 @@ on(/^\/clips$/, async (m, q) => {
         <span style="font-size:13px;opacity:.85">${esc([i.genres?.[0], i.type === 'episode' ? 'Clip from ' + epCode(i) : i.year].filter(Boolean).join(' · '))}</span>
         <a class="btn primary small" style="align-self:flex-start;margin-top:6px" href="/watch/${i.id}?t=${c.start}">${I.play(14)}${i.type === 'episode' ? 'Watch episode' : 'Watch'}</a></div>
       <div class="acts"><button class="act ${i.myRating === 2 ? 'on' : ''}" data-love="${i.showId || i.id}"><span>${I.heart(24)}</span>Love</button>
-        <button class="act ${i.inList ? 'on' : ''}" data-list="${i.showId || i.id}"><span>${I.plus(24)}</span>My List</button>
+        <button class="act ${i.inList ? 'on' : ''}" data-list="${i.showId || i.id}"><span>${i.inList ? I.starOn(24) : I.star(24)}</span>Favorite</button>
         <button class="act" data-share="${i.showId || i.id}" data-name="${esc(name)}"><span>${I.share(22)}</span>Share</button>
         <button class="act" data-sound><span>${I.mute(22)}</span>Sound</button></div>
       <div class="clipbar"><i></i></div></section>`; }).join('') : `<section class="clip"><div class="stack" style="align-items:center;text-align:center;padding:24px"><b style="font-size:22px">No clips yet</b><span class="muted">Clips come from videos that play directly in the browser. Once your library is scanned they’ll appear here.</span><a class="btn" href="/">Back home</a></div></section>`}</div>
@@ -1091,7 +1148,7 @@ on(/^\/clips$/, async (m, q) => {
     const b = e.target.closest('button'); const sec = e.target.closest('.clip'); if (!sec) return;
     if (!b) { const vid = $('video', sec); const c = clips[+sec.dataset.n]; if (!c || e.target.closest('a')) return; if (!vid.src || vid.paused) play(sec, c, vid); else vid.pause(); return; }
     if (b.dataset.love) { const r = await post('/api/rate/' + b.dataset.love, { r: 2 }); b.classList.toggle('on', r.myRating === 2); toast(r.myRating === 2 ? 'Loved' : 'Removed'); }
-    else if (b.dataset.list) { const r = await post('/api/list/' + b.dataset.list); b.classList.toggle('on', r.inList); toast(r.inList ? 'Added to My List' : 'Removed from My List'); }
+    else if (b.dataset.list) { const r = await post('/api/list/' + b.dataset.list); b.classList.toggle('on', r.inList); toast(r.inList ? 'Added to Favorites' : 'Removed from Favorites'); }
     else if (b.dataset.share) { const url = location.origin + '/title/' + b.dataset.share; if (navigator.share) navigator.share({ title: b.dataset.name, url }).catch(() => {}); else { navigator.clipboard?.writeText(url); toast('Link copied — it works for anyone on your home network'); } }
     else if ('sound' in b.dataset) { muted = !muted; $$('.clip video').forEach((x) => x.muted = muted); $$('[data-sound] span').forEach((s) => s.innerHTML = muted ? I.mute(22) : I.vol(22)); }
   });
@@ -1107,9 +1164,9 @@ on(/^\/downloads$/, async () => {
   render(`<div class="wrap" style="max-width:900px"><h1 style="font-size:32px">Downloads</h1>
     <div class="panel stack"><b>Take it with you</b><p class="muted" style="margin:0;font-size:14px;line-height:1.5">Downloads save the original video file to this device, so it plays offline in your phone’s video player or Files app without using the server again. Big files are best downloaded on home Wi-Fi.</p></div>
     <section class="stack" style="gap:0"><h2 style="font-size:20px;margin-bottom:8px">Up next for you</h2>
-      ${items.length ? items.map((i) => `<div class="lrow"><span class="grow"><b style="font-weight:500">${esc(i.type === 'episode' ? (i.private ? i.showTitle : `${i.showTitle} · ${epCode(i)}`) : i.title)}</b><span class="muted" style="font-size:13px">${esc(i.type === 'episode' ? i.title : [i.year, fmtRun(i.runtime)].filter(Boolean).join(' · '))}</span></span><a class="btn small" href="/stream/${i.id}?dl=1" download>${I.down(18)}Download</a></div>`).join('') : `<p class="muted">Add things to My List or start watching something, and they’ll show up here ready to download.</p>`}
+      ${items.length ? items.map((i) => `<div class="lrow"><span class="grow"><b style="font-weight:500">${esc(i.type === 'episode' ? (i.private ? i.showTitle : `${i.showTitle} · ${epCode(i)}`) : i.title)}</b><span class="muted" style="font-size:13px">${esc(i.type === 'episode' ? i.title : [i.year, fmtRun(i.runtime)].filter(Boolean).join(' · '))}</span></span><a class="btn small" href="/stream/${i.id}?dl=1" download>${I.down(18)}Download</a></div>`).join('') : `<p class="muted">Add things to Favorites or start watching something, and they’ll show up here ready to download.</p>`}
     </section>
-    ${showsInList.length ? `<section class="stack" style="gap:0"><h2 style="font-size:20px;margin-bottom:8px">Shows in My List</h2>${showsInList.map((s) => `<div class="lrow"><span class="grow"><b style="font-weight:500">${esc(s.title)}</b><span class="muted" style="font-size:13px">${s.episodeCount} episodes</span></span><a class="btn small" href="/title/${s.id}">Pick episodes</a></div>`).join('')}</section>` : ''}
+    ${showsInList.length ? `<section class="stack" style="gap:0"><h2 style="font-size:20px;margin-bottom:8px">Shows in Favorites</h2>${showsInList.map((s) => `<div class="lrow"><span class="grow"><b style="font-weight:500">${esc(s.title)}</b><span class="muted" style="font-size:13px">${s.episodeCount} episodes</span></span><a class="btn small" href="/title/${s.id}">Pick episodes</a></div>`).join('')}</section>` : ''}
   </div>`, '/my', 'Downloads');
 });
 

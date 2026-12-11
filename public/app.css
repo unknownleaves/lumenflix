@@ -284,3 +284,23 @@ dl.info dt{color:var(--muted)}dl.info dd{margin:0;overflow-wrap:anywhere}
   .top{gap:8px}
   .top .logo{font-size:20px;margin-right:auto}
 }
+
+/* ---- volume, favorites ---- */
+.pvol{display:inline-flex;align-items:center;gap:2px}
+.pvol input[type=range]{-webkit-appearance:none;appearance:none;width:110px;height:24px;background:transparent;cursor:pointer;--p:50%}
+.pvol input[type=range]::-webkit-slider-runnable-track{height:4px;border-radius:2px;background:linear-gradient(90deg,#fff var(--p),rgba(255,255,255,.3) var(--p))}
+.pvol input[type=range]::-moz-range-track{height:4px;border-radius:2px;background:linear-gradient(90deg,#fff var(--p),rgba(255,255,255,.3) var(--p))}
+.pvol input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:14px;height:14px;border-radius:50%;background:#fff;margin-top:-5px;border:none}
+.pvol input[type=range]::-moz-range-thumb{width:14px;height:14px;border-radius:50%;background:#fff;border:none}
+.pvol input[type=range]:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+.pvoll{font-size:13px;color:rgba(255,255,255,.8);min-width:46px;font-variant-numeric:tabular-nums}
+@media (max-width:600px){.pvol input[type=range]{width:76px}}
+.posd{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);background:rgba(0,0,0,.72);color:#fff;padding:12px 20px;border-radius:12px;font-size:18px;font-weight:600;pointer-events:none;z-index:5}
+.posd[hidden]{display:none}
+.pib.on{color:var(--accent)}
+.tilewrap{position:relative;min-width:0}
+.favdot{position:absolute;top:8px;right:8px;z-index:2;width:36px;height:36px;border-radius:18px;border:none;background:rgba(0,0,0,.55);color:#fff;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;opacity:.85;transition:opacity .15s}
+.favdot.on{color:var(--accent);opacity:1}
+@media (hover:hover){.tilewrap .favdot:not(.on){opacity:0}.tilewrap:hover .favdot,.tilewrap:focus-within .favdot{opacity:1}}
+.favdot:focus-visible{opacity:1;outline:2px solid var(--accent);outline-offset:2px}
+.rate .iconbtn.on,[data-frate].on{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}

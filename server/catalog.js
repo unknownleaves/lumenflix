@@ -75,7 +75,7 @@ class Catalog {
         o.next = this.nextUp(item, profile);
         const mk = this.store.get('markers')[item.id]; if (mk) o.intro = mk;
       }
-      if (item.type === 'episode') { const mk = this.store.get('markers')[item.showId]; if (mk) o.intro = mk; o.nextEpisode = this.nextEpisodeAfter(item); }
+      if (item.type === 'episode') { const mk = this.store.get('markers')[item.showId]; if (mk) o.intro = mk; o.nextEpisode = this.nextEpisodeAfter(item); if (profile) o.showInList = this.store.user(profile.id).list.includes(item.showId); }
       if (item.type === 'movie' || item.type === 'video') { const mk = this.store.get('markers')[item.id]; if (mk) o.intro = mk; }
       o.similar = this.similar(item, profile).map((s) => this.pub(s, profile, top));
     }
@@ -177,7 +177,7 @@ class Catalog {
     const cw = this.continueWatching(profile).map((id) => this.lib.get(id)).filter((i) => i && !i.private);
     if (cw.length) rows.push({ id: 'continue', title: 'Continue watching', kind: 'wide', items: cw.map(P) });
     const list = u.list.map((id) => this.lib.get(id)).filter((i) => i && !i.private && this.canSee(i, profile));
-    if (list.length) rows.push({ id: 'list', title: 'My List', items: list.map(P) });
+    if (list.length) rows.push({ id: 'list', title: 'Favorites', items: list.map(P) });
     const t10 = top.map((id) => this.lib.get(id)).filter((i) => i && this.canSee(i, profile));
     if (t10.length >= 3) rows.push({ id: 'top10', title: 'Top 10 in your house this week', kind: 'top', items: t10.map(P) });
     rows.push({ id: 'recent', title: 'Recently added', items: byAdded.filter((i) => i.type !== 'video').slice(0, 20).map(P) });
@@ -206,6 +206,17 @@ class Catalog {
   // Libraries with their own names (e.g. "Anime", "Mystery") get their own section and stay out of the Movies/Shows tabs.
   isOwnSection(i) { return !BUILTIN.has(String(i.lib || '').toLowerCase()); }
   // One folder in a private library: breadcrumbs, its subfolders, videos and pictures.
+  /** A folder (inside a private section) shown as a card in a row. */
+  folderCard(n, profile) {
+    const count = (f) => { let v = f.videos.length; for (const c of f.folders) v += count(c); return v; };
+    const u = this.store.user(profile.id), show = this.lib.get(n.showId);
+    return { id: n.id, type: 'folder', title: n.name, private: true, thumb: `/img/${n.id}/thumb`, videoCount: count(n), inList: u.list.includes(n.id), myRating: u.ratings[n.id] || 0, where: show?.title || '' };
+  }
+  folderInLib(id, libName, profile) {
+    const n = this.lib.nodes.get(id); if (!n || !n.parent) return null;   // a top folder is the section's title itself
+    const show = this.lib.get(n.showId);
+    return show && show.lib === libName && this.canSee(show, profile) ? n : null;
+  }
   folderView(fid, profile) {
     const n = this.lib.nodes.get(fid); if (!n) return null;
     const count = (f) => { let v = f.videos.length, p = f.pictures.length; for (const c of f.folders) { const x = count(c); v += x.v; p += x.p; } return { v, p }; };
@@ -213,10 +224,12 @@ class Catalog {
     const crumbs = []; for (let c = n; c; c = c.parent ? this.lib.nodes.get(c.parent) : null) crumbs.unshift({ id: c.id, name: c.name, root: !c.parent });
     const top = this.top10();
     const c = count(n);
+    const u = this.store.user(profile.id);
     return {
+      inList: u.list.includes(n.id), myRating: u.ratings[n.id] || 0,
       id: n.id, name: n.name, showId: n.showId, lib: this.lib.get(n.showId)?.lib || '', crumbs, videoCount: c.v, pictureCount: c.p, firstVideo: first(n),
       thumb: `/img/${n.id}/thumb`,
-      folders: n.folders.map((f) => { const k = count(f); return { id: f.id, name: f.name, thumb: `/img/${f.id}/thumb`, videoCount: k.v, pictureCount: k.p }; }),
+      folders: n.folders.map((f) => { const k = count(f); return { id: f.id, name: f.name, thumb: `/img/${f.id}/thumb`, videoCount: k.v, pictureCount: k.p, inList: u.list.includes(f.id), myRating: u.ratings[f.id] || 0 }; }),
       videos: n.videos.map((v) => this.pub(this.lib.get(v), profile, top)),
       pictures: n.pictures.map((pid) => { const p = this.lib.pics.get(pid); return { id: pid, name: p.name, thumb: `/img/${pid}/thumb`, full: `/pic/${pid}` }; })
     };
@@ -233,8 +246,13 @@ class Catalog {
     const eps = this.lib.all().filter((i) => i.file && inLib(i) && (i.type === 'episode' || i.type === 'video')).sort((a, b) => b.added - a.added).slice(0, 20);
     if (eps.length && titles.some((t) => t.type === 'show')) rows.push({ id: 'newest', title: 'Newest videos', kind: 'wide', items: eps.map(P) });
     if (titles.length) rows.push({ id: 'recent', title: 'Recently added', kind: titles[0].private || titles[0].type === 'video' ? 'wide' : undefined, link: true, items: titles.slice(0, 20).map(P) });
-    const list = u.list.map((id) => this.lib.get(id)).filter(inLib);
-    if (list.length) rows.push({ id: 'list', title: 'My List', kind: list[0].private ? 'wide' : undefined, link: true, items: list.map(P) });
+    // Favorites and ratings, for everything in this section: titles, videos and (in private sections) folders
+    const card = (id) => { const i = this.lib.get(id); if (i) return inLib(i) ? P(i) : null; const n = this.folderInLib(id, libName, profile); return n ? this.folderCard(n, profile) : null; };
+    const favs = u.list.map(card).filter(Boolean);
+    const wide = (xs) => xs.some((x) => x.private || x.type === 'video' || x.type === 'episode' || x.type === 'folder') ? 'wide' : undefined;
+    if (favs.length) rows.push({ id: 'list', title: 'Favorites', kind: wide(favs), link: true, items: favs });
+    const rated = Object.entries(u.ratings).filter(([, r]) => r > 0).sort((a, b) => b[1] - a[1]).map(([id]) => card(id)).filter(Boolean);
+    if (rated.length) rows.push({ id: 'rated', title: 'Your top rated', kind: wide(rated), items: rated.slice(0, 30) });
     const done = Object.entries(u.progress).filter(([, p]) => p.done).sort((a, b) => b[1].updated - a[1].updated).map(([id]) => this.lib.get(id)).filter(inLib);
     const seen = new Set(); const rewatch = [];
     for (const e of done) { const k = e.showId || e.id; if (!seen.has(k)) { seen.add(k); rewatch.push(this.lib.get(k)); } }

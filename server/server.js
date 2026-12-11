@@ -316,10 +316,11 @@ route('POST', '/api/continue/:id/restore', (req, res, { profile, params }) => {
 });
 route('POST', '/api/list/:id', (req, res, { profile, params }) => {
   const u = store.user(profile.id); const i = u.list.indexOf(params.id);
-  if (i > -1) u.list.splice(i, 1); else if (lib.get(params.id)) u.list.unshift(params.id);
+  if (i > -1) u.list.splice(i, 1); else if (lib.get(params.id) || lib.nodes.get(params.id)) u.list.unshift(params.id); else return fail(res, 404, 'Not found');
   store.touchUser(); json(res, { inList: i === -1 });
 });
 route('POST', '/api/rate/:id', async (req, res, { profile, params }) => {
+  if (!lib.get(params.id) && !lib.nodes.get(params.id)) return fail(res, 404, 'Not found');
   const b = await body(req); const u = store.user(profile.id); const r = [-1, 1, 2].includes(+b.r) ? +b.r : 0;
   if (r && u.ratings[params.id] !== r) u.ratings[params.id] = r; else delete u.ratings[params.id];
   store.touchUser(); json(res, { myRating: u.ratings[params.id] || 0 });
