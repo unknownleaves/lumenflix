@@ -646,8 +646,20 @@ function mountPlayer(it, startT) {
     P.ended = false;
     if (P.mode === 'live') { P.offset = 0; if (useHLS) startHLSPlay(`/live/${it.liveIdx}/hls`, {}); else v.src = `/live/${it.liveIdx}`; }
     else if (P.mode === 'direct') { P.offset = 0; v.src = `/stream/${it.id}`; if (t) v.addEventListener('loadedmetadata', () => { v.currentTime = t; }, { once: true }); }
-    else if (useHLS) { P.offset = Math.max(0, Math.floor(t)); startHLSPlay(`/stream/${it.id}/hls`, { t: P.offset, a: P.audio, full: P.mode === 'convert', w: convW() }); }
-    else { P.offset = Math.max(0, Math.floor(t)); v.src = `/stream/${it.id}/convert?t=${P.offset}&a=${P.audio}${P.mode === 'convert' ? '&full=1&w=' + convW() : ''}`; }
+    else {
+      // Converted sound: the stream starts at the picture's keyframe just before t (the server says where), so
+      // sound and picture start together and the clock stays right.
+      const begin = (o) => {
+        P.offset = o;
+        if (useHLS) startHLSPlay(`/stream/${it.id}/hls`, { t: o, a: P.audio, full: P.mode === 'convert', w: convW() });
+        else v.src = `/stream/${it.id}/convert?t=${o}&a=${P.audio}${P.mode === 'convert' ? '&full=1&w=' + convW() : ''}`;
+        v.playbackRate = P.speed; v.play().catch(() => {}); applyCues();
+      };
+      const want = Math.max(0, t || 0);
+      if (P.mode === 'remux' && want > 1) fetch(`/api/seekpoint/${it.id}?t=${want}`, { credentials: 'same-origin' }).then((r) => r.json()).then((j) => begin(Number.isFinite(+j.t) ? +j.t : Math.floor(want))).catch(() => begin(Math.floor(want)));
+      else begin(Math.floor(want));
+      $('#pmode').textContent = modeText(); return;
+    }
     v.playbackRate = P.speed;
     v.play().catch(() => {}); applyCues(); $('#pmode').textContent = modeText();
   }

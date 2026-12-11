@@ -532,14 +532,39 @@ route('GET', '/stream/:id', (req, res, { profile, params, q }) => {
   const headers = q.get('dl') ? { 'Content-Disposition': `attachment; filename="${encodeURIComponent(path.basename(it.file.path))}"` } : {};
   serveFile(req, res, it.file.path, MIME['.' + it.file.ext] === 'video/x-matroska' ? 'video/webm' : null, { track: true, headers });
 });
-route('GET', '/stream/:id/convert', (req, res, { profile, params, q }) => {
+// When the picture is copied as-is (only the sound converted), a stream can only start at a keyframe (a full picture,
+// often a few seconds apart). Starting the sound at the exact second you picked while the picture started at the
+// keyframe before it put the sound ahead of the picture after every jump. So both start at that keyframe, and the
+// player asks where it is so its clock and subtitles match.
+const seekCache = new Map();
+async function keyframeAt(it, t) {
+  if (!(t > 0) || !lib.hasFfmpeg) return Math.max(0, t || 0);
+  const ck = it.file.key + '|' + it.file.mtime + '|' + Math.round(t * 100);
+  if (seekCache.has(ck)) return seekCache.get(ck);
+  const out = await lib.run('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-read_intervals', `${Math.max(0, t - 30)}%${t + 0.05}`, '-show_entries', 'packet=pts_time,flags:format=start_time', '-of', 'json', it.file.path], 10000);
+  let k = t;
+  try {
+    const j = JSON.parse(out), st = parseFloat(j.format?.start_time) || 0; let best = null;
+    for (const p of j.packets || []) { const x = parseFloat(p.pts_time) - st; if (String(p.flags || '').includes('K') && x <= t + 0.01 && (best == null || x > best)) best = x; }
+    if (best != null) k = Math.max(0, Math.round(best * 1000) / 1000);
+  } catch {}
+  seekCache.set(ck, k); if (seekCache.size > 1000) seekCache.delete(seekCache.keys().next().value);
+  return k;
+}
+route('GET', '/api/seekpoint/:id', async (req, res, { profile, params, q }) => {
   const it = lib.get(params.id); if (!it?.file || !canPlay(profile, it)) return fail(res, 404, 'Not found');
-  convert(req, res, it.file.path, { t: +q.get('t') || 0, audio: +q.get('a') || 0, full: q.get('full') === '1', profile, maxW: Math.max(640, Math.min(3840, +q.get('w') || 1280)), src: it.probe?.v });
+  json(res, { t: await keyframeAt(it, Math.max(0, +q.get('t') || 0)) });
+});
+route('GET', '/stream/:id/convert', async (req, res, { profile, params, q }) => {
+  const it = lib.get(params.id); if (!it?.file || !canPlay(profile, it)) return fail(res, 404, 'Not found');
+  const full = q.get('full') === '1', t0 = Math.max(0, +q.get('t') || 0);
+  convert(req, res, it.file.path, { t: full ? t0 : await keyframeAt(it, t0), audio: +q.get('a') || 0, full: q.get('full') === '1', profile, maxW: Math.max(640, Math.min(3840, +q.get('w') || 1280)), src: it.probe?.v });
 });
 route('POST', '/stream/:id/hls', async (req, res, { profile, params }) => {
   const it = lib.get(params.id); if (!it?.file || !canPlay(profile, it)) return fail(res, 404, 'Not found');
   const b = await body(req);
-  startHLS(req, res, it.file.path, { t: Math.max(0, +b.t || 0), audio: Math.max(0, +b.a || 0), full: !!b.full, profile, maxW: Math.max(640, Math.min(3840, +b.w || 1280)), src: it.probe?.v });
+  const t0 = Math.max(0, +b.t || 0);
+  startHLS(req, res, it.file.path, { t: b.full ? t0 : await keyframeAt(it, t0), audio: Math.max(0, +b.a || 0), full: !!b.full, profile, maxW: Math.max(640, Math.min(3840, +b.w || 1280)), src: it.probe?.v });
 });
 route('GET', '/hls/:sid/:file', async (req, res, { profile, params }) => {
   const h = hlsSessions.get(params.sid); if (!h || h.profile !== profile.id) return fail(res, 404, 'This stream has ended');

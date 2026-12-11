@@ -95,7 +95,7 @@ public class PlayerActivity extends Activity {
         if (mode == 0) { url = base + "/stream/" + id; offsetMs = 0; }
         else {
             offsetMs = atMs;
-            url = base + "/stream/" + id + "/convert?t=" + (atMs / 1000) + "&a=0" + (mode == 2 ? "&full=1&w=1920" : "");
+            url = base + "/stream/" + id + "/convert?t=" + (atMs / 1000.0) + "&a=0" + (mode == 2 ? "&full=1&w=1920" : "");
         }
         checkedTracks = false;
         final String t = token, p = pin;
@@ -112,6 +112,33 @@ public class PlayerActivity extends Activity {
         exo.setPlayWhenReady(true);
     }
 
+    /**
+     * With converted sound the stream can only start at a keyframe (the server starts sound and picture there together);
+     * ask where that is so the clock and subtitles line up, then start.
+     */
+    private void jumpTo(long ms) {
+        if (mode != 1 || ms < 1000) { start(ms); return; }
+        final String url = base + "/api/seekpoint/" + id + "?t=" + (ms / 1000.0);
+        bg.execute(() -> {
+            long at = ms;
+            try {
+                java.net.HttpURLConnection c = Net.open(url, token, pin, 6000, new String[1]);
+                String ck = android.webkit.CookieManager.getInstance().getCookie(url);
+                if (ck != null) c.setRequestProperty("Cookie", ck);
+                if (c.getResponseCode() == 200) {
+                    try (java.io.InputStream in = c.getInputStream()) {
+                        String body = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+                        double t = new JSONObject(body).optDouble("t", -1);
+                        if (t >= 0) at = (long) (t * 1000);
+                    }
+                }
+                c.disconnect();
+            } catch (Exception ignored) {}
+            final long fat = at;
+            ui.post(() -> { if (exo != null) start(fat); });
+        });
+    }
+
     /** The picture plays but this phone has no decoder for the sound (DTS, TrueHD…): have the server convert just the sound. */
     private void checkSound(Tracks tracks) {
         if (checkedTracks || mode != 0) return;
@@ -126,13 +153,13 @@ public class PlayerActivity extends Activity {
         if (hasAudio && !audioOK) {
             Toast.makeText(this, "This phone can’t play this sound format, so the server is converting the sound", Toast.LENGTH_LONG).show();
             long at = exo.getCurrentPosition();
-            mode = 1; start(at);
+            mode = 1; jumpTo(at);
         }
     }
 
     private void fallback(PlaybackException e) {
         long at = position();
-        if (mode == 0) { mode = 1; Toast.makeText(this, "Trying with converted sound…", Toast.LENGTH_SHORT).show(); start(at); return; }
+        if (mode == 0) { mode = 1; Toast.makeText(this, "Trying with converted sound…", Toast.LENGTH_SHORT).show(); jumpTo(at); return; }
         if (mode == 1 && canConvert) { mode = 2; Toast.makeText(this, "Converting the video while you watch…", Toast.LENGTH_SHORT).show(); start(at); return; }
         Toast.makeText(this, "This video can’t play on this phone" + (canConvert ? "" : ". An admin can turn on video conversion in Lumenflix Settings") + ". (" + e.getErrorCodeName() + ")", Toast.LENGTH_LONG).show();
         finish();
@@ -217,7 +244,7 @@ public class PlayerActivity extends Activity {
         @Override public void seekTo(int index, long ms) { if (conv()) restartAt(ms); else super.seekTo(index, ms); }
         @Override public void seekBack() { if (conv()) restartAt(getCurrentPosition() - getSeekBackIncrement()); else super.seekBack(); }
         @Override public void seekForward() { if (conv()) restartAt(getCurrentPosition() + getSeekForwardIncrement()); else super.seekForward(); }
-        private void restartAt(long ms) { start(Math.max(0, Math.min(ms, (long) (knownDur * 1000) - 2000))); }
+        private void restartAt(long ms) { jumpTo(Math.max(0, Math.min(ms, (long) (knownDur * 1000) - 2000))); }
     }
 
     /** A one-item timeline of a known length, used only while the server converts. */
