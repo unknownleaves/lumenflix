@@ -103,7 +103,11 @@ function convertArgs(input, { t = 0, audio = 0, full = false, live = false, maxW
   const w = Math.min(maxW, hw ? 3840 : maxW >= 3840 ? 2560 : 1280, src?.w || 99999);
   const h = src?.w && src?.h ? Math.round(w * src.h / src.w / 2) * 2 : 0;
   if (hw) args.push('-hwaccel', 'vaapi', '-hwaccel_device', lib.hw.dev, '-hwaccel_output_format', 'vaapi');
-  if (t > 0) args.push('-ss', String(t));
+  // Jumping with the picture copied: t is a keyframe (see keyframeAt). ffmpeg seeks a little early on files with
+  // B-frames (most movies) and would land on the keyframe before, seconds too early, so aim just past it and let
+  // picture and sound both start at that keyframe (-noaccurate_seek), together.
+  if (t > 0 && !full && !live) args.push('-noaccurate_seek', '-ss', (t + 0.15).toFixed(3));
+  else if (t > 0) args.push('-ss', String(t));
   if (hls && !live) args.push('-readrate', '2');   // stay a little ahead of playback instead of converting the whole film at once
   args.push('-protocol_whitelist', live ? 'http,https,tcp,tls,crypto,udp,rtp,rtsp' : 'file', '-i', input, '-map', '0:v:0', '-map', `0:a:${audio}?`, '-sn', '-dn');
   if (hw && h) args.push('-vf', `scale_vaapi=w=${w}:h=${h}:format=nv12`, '-c:v', 'h264_vaapi', '-qp', '23', '-bf', '0');
