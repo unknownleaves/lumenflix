@@ -304,3 +304,5 @@ dl.info dt{color:var(--muted)}dl.info dd{margin:0;overflow-wrap:anywhere}
 @media (hover:hover){.tilewrap .favdot:not(.on){opacity:0}.tilewrap:hover .favdot,.tilewrap:focus-within .favdot{opacity:1}}
 .favdot:focus-visible{opacity:1;outline:2px solid var(--accent);outline-offset:2px}
 .rate .iconbtn.on,[data-frate].on{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
+.resumebox{position:absolute;inset:0;z-index:20;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;text-align:center;background:rgba(8,8,10,.82);color:#fff}
+.resumebox .btn{min-height:48px}

@@ -408,7 +408,7 @@ on(/^\/title\/(\w+)$/, async (m, q) => {
   const [bg, fg] = pal(it.id);
   const resume = it.type === 'show' ? it.next : (it.progress && !it.progress.done && it.progress.pos > 30 ? { id: it.id, pos: it.progress.pos } : { id: it.id, pos: 0 });
   const playLabel = it.private ? (resume?.pos > 30 ? 'Resume' : 'Play') : it.type === 'show' ? (resume && (resume.pos > 30 || resume.season > 1 || resume.episode > 1) ? `${resume.pos > 30 ? 'Resume' : 'Play'} S${resume.season} E${resume.episode}` : 'Play S1 E1') : resume.pos ? `Resume from ${fmtT(resume.pos)}` : 'Play';
-  const playHref = resume ? `/watch/${resume.id}${resume.pos > 30 ? '?t=' + Math.floor(resume.pos) : ''}` : '#';
+  const playHref = resume ? `/watch/${resume.id}${resume.pos > 30 ? '?t=' + Math.floor(resume.pos) + '&from=chosen' : ''}` : '#';
   const seasons = it.type === 'show' ? [...new Set(it.episodes.map((e) => e.season))] : [];
   const curSeason = +(q.get('s') || resume?.season || seasons[0] || 1);
   const v = it.video; const subs = it.subs || []; const auds = it.audio || [];
@@ -422,7 +422,7 @@ on(/^\/title\/(\w+)$/, async (m, q) => {
         ${it.tagline ? `<p class="soft" style="margin:0;font-style:italic">${esc(it.tagline)}</p>` : ''}
         <div class="row-h" style="margin-top:6px">
           <a class="btn primary" href="${playHref}">${I.play()}${esc(playLabel)}</a>
-          ${resume && resume.pos > 30 ? `<a class="btn" href="/watch/${resume.id}">Start from the beginning</a>` : ''}
+          ${resume && resume.pos > 30 ? `<a class="btn" href="/watch/${resume.id}?from=chosen">Start from the beginning</a>` : ''}
           ${it.hasTrailer ? `<button class="btn" id="trailer">Trailer</button>` : ''}
           <button class="btn ${it.inList ? 'on' : ''}" id="list" aria-pressed="${it.inList}">${it.inList ? I.starOn(18) + 'Favorite' : I.star(18) + 'Favorite'}</button>
           <div class="rate" role="group" aria-label="Rate this">${[[-1, I.thumbDown(18), 'Not for me'], [1, I.thumbUp(18), 'I like this'], [2, I.heart(18), 'Love this']].map(([r, ic, l]) => `<button class="iconbtn ${it.myRating === r ? 'on' : ''}" data-rate="${r}" aria-label="${l}" aria-pressed="${it.myRating === r}" title="${l}" style="${it.myRating === r ? 'background:var(--accent);color:var(--on-accent);border-color:var(--accent)' : ''}">${ic}</button>`).join('')}</div>
@@ -596,10 +596,10 @@ on(/^\/folder\/(\w+)$/, async (m) => {
 });
 
 // ---------- player ----------
-on(/^\/watch\/(\w+)$/, async (m, q) => { cleanup(); const it = await api('/api/item/' + m[1]); mountPlayer(it, +(q.get('t') || 0)); });
+on(/^\/watch\/(\w+)$/, async (m, q) => { cleanup(); const it = await api('/api/item/' + m[1]); mountPlayer(it, +(q.get('t') || 0), q.get('from')); });
 on(/^\/live\/(\d+)$/, async (m) => { cleanup(); const ch = (await api('/api/live'))[+m[1]]; if (!ch) return go('/new', true); mountPlayer({ id: 'live' + m[1], live: true, title: ch.name, liveIdx: +m[1], audio: [], subs: [], playback: { mode: 'live' } }, 0); });
 
-function mountPlayer(it, startT) {
+function mountPlayer(it, startT, from) {
   document.title = `${it.type === 'episode' ? it.showTitle : it.title} · Lumenflix`;
   const plan = it.playback || { mode: 'direct' };
   const P = { repeat: 'off', mode: plan.mode === 'convert' ? 'convert' : plan.mode === 'remux' ? 'remux' : plan.mode === 'live' ? 'live' : 'direct', audio: 0, offset: 0, sub: null, speed: 1, ended: false, upnextShown: false };
@@ -1006,7 +1006,23 @@ function mountPlayer(it, startT) {
     const f = it.subs.find((x) => x.forced && en(x) && !x.auto) || it.subs.find((x) => x.auto) || it.subs.find((x) => x.forced && en(x));
     if (f) setSub(f.key, true);
   }
-  checkSize().then(() => { if (precheck(startT) === 'native') return; if (P.mode === 'convert') toast(it.vr?.label ? 'Converting this VR video for this browser…' : 'This video is being converted on the server.'); load(startT); }); pl.focus(); poke();
+  const begin = (t) => checkSize().then(() => { if (precheck(t) === 'native') return; if (P.mode === 'convert') toast(it.vr?.label ? 'Converting this VR video for this browser…' : 'This video is being converted on the server.'); load(t); });
+  // Part-watched? Ask: resume or start over (unless the choice was just made, or it's a saved moment / live TV).
+  const saved = it.progress && !it.progress.done && it.progress.pos > 30 ? it.progress.pos : 0;
+  const resumeAt = startT > 30 ? startT : saved;
+  const ask = !it.live && from !== 'chosen' && from !== 'moment' && resumeAt > 30 && (!startT || Math.abs(startT - saved) < 15 || !saved);
+  if (ask) {
+    const box = document.createElement('div'); box.className = 'resumebox'; box.setAttribute('role', 'dialog'); box.setAttribute('aria-label', 'Resume or start over');
+    box.innerHTML = `<b style="font-size:20px">${esc(it.type === 'episode' && !it.private ? `${it.showTitle} · ${epCode(it)}` : it.title)}</b>
+      <span class="soft">You stopped at ${fmtT(resumeAt)}${it.progress?.dur ? ` of ${fmtT(it.progress.dur)}` : ''}.</span>
+      <div class="row-h" style="gap:10px;justify-content:center"><button class="btn primary" data-res="1">${I.play()}Resume from ${fmtT(resumeAt)}</button><button class="btn" data-res="0">Start from the beginning</button></div>`;
+    pl.append(box);
+    const pick = (t) => { box.remove(); document.removeEventListener('keydown', keyPick, true); begin(t); pl.focus(); poke(); };
+    const keyPick = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); document.removeEventListener('keydown', keyPick, true); box.remove(); exit(); } };
+    document.addEventListener('keydown', keyPick, true);
+    box.onclick = (e) => { const b = e.target.closest('[data-res]'); if (b) pick(b.dataset.res === '1' ? resumeAt : 0); };
+    $('[data-res="1"]', box).focus();
+  } else { begin(startT); pl.focus(); poke(); }
 }
 
 // ---------- search ----------
@@ -1065,7 +1081,7 @@ on(/^\/my$/, async () => {
         ${d.reminders.length ? d.reminders.map((r) => `<div class="lrow"><span class="grow"><b style="font-weight:500">${esc(r.title)}</b><span class="muted" style="font-size:13px">${r.status === 'arrived' ? 'Now on your server' : 'Requested ' + ago(r.at) + (r.expected ? ' · expected ' + esc(r.expected) : '')}</span></span>${r.status === 'arrived' ? `<a class="btn small primary" href="/title/${r.itemId}">Watch</a>` : ''}<button class="iconbtn" data-unremind="${r.id}" aria-label="Stop reminding me" style="color:var(--accent)">${I.bell(18)}</button></div>`).join('') : `<p class="muted" style="margin:0">Request something in <a href="/new" style="color:var(--accent)">New &amp; Hot</a> and we’ll tell you when it lands.</p>`}
       </section>
       <section class="panel stack"><h2 style="font-size:20px">Saved moments</h2>
-        ${d.moments.length ? `<div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(150px,1fr))">${d.moments.slice(0, 12).map((mo) => { const i = mo.item; const [bg, fg] = pal(i.showId || i.id); return `<div class="stack" style="gap:6px"><a class="thumb" href="/watch/${i.id}?t=${mo.t}" style="--c:${bg};--f:${fg};align-items:flex-end;justify-content:flex-start" aria-label="Play ${esc(i.showTitle || i.title)} from ${fmtT(mo.t)}">${imgTag(i.thumb || i.backdrop)}<span class="tag" style="position:relative">${fmtT(mo.t)}</span></a><div class="row-h" style="flex-wrap:nowrap;gap:4px"><span class="soft" style="font-size:13px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(i.type === 'episode' ? epName(i) : i.title)}</span><button class="iconbtn" style="width:32px;height:32px;border:none" data-delm="${mo.mid}" aria-label="Delete moment">${I.trash(15)}</button></div></div>`; }).join('')}</div>` : `<p class="muted" style="margin:0">Press <b>Save moment</b> while watching to bookmark a scene.</p>`}
+        ${d.moments.length ? `<div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(150px,1fr))">${d.moments.slice(0, 12).map((mo) => { const i = mo.item; const [bg, fg] = pal(i.showId || i.id); return `<div class="stack" style="gap:6px"><a class="thumb" href="/watch/${i.id}?t=${mo.t}&from=moment" style="--c:${bg};--f:${fg};align-items:flex-end;justify-content:flex-start" aria-label="Play ${esc(i.showTitle || i.title)} from ${fmtT(mo.t)}">${imgTag(i.thumb || i.backdrop)}<span class="tag" style="position:relative">${fmtT(mo.t)}</span></a><div class="row-h" style="flex-wrap:nowrap;gap:4px"><span class="soft" style="font-size:13px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(i.type === 'episode' ? epName(i) : i.title)}</span><button class="iconbtn" style="width:32px;height:32px;border:none" data-delm="${mo.mid}" aria-label="Delete moment">${I.trash(15)}</button></div></div>`; }).join('')}</div>` : `<p class="muted" style="margin:0">Press <b>Save moment</b> while watching to bookmark a scene.</p>`}
       </section></div>
     <section class="stack" style="gap:0"><h2 style="font-size:22px;margin-bottom:8px">Watched recently — rate to tune your picks</h2>
       ${d.history.length ? d.history.map((i) => `<div class="lrow"><span class="grow"><a href="/title/${i.showId || i.id}" style="font-weight:500">${esc(i.type === 'episode' ? epName(i) : i.title)}</a><span class="muted" style="font-size:13px">Finished ${ago(i.watchedAt)}</span></span>
