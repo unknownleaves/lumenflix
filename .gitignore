@@ -4,3 +4,4 @@ node_modules/
 *.tmp
 .DS_Store
 .env
+tools/lf-translate

@@ -755,6 +755,8 @@ public class MainActivity extends Activity {
         try { i.putExtra(PlayerActivity.X_DUR, Double.parseDouble(u.getQueryParameter("dur"))); } catch (Exception ignored) {}
         i.putExtra(PlayerActivity.X_TITLE, u.getQueryParameter("title"));
         i.putExtra(PlayerActivity.X_CONVERT, "1".equals(u.getQueryParameter("conv")));
+        String sub = u.getQueryParameter("sub");
+        if (sub != null && sub.matches("[a-z][0-9]{1,3}")) i.putExtra(PlayerActivity.X_SUB, sub);
         CookieManager.getInstance().flush();
         startActivity(i);
     }

@@ -89,7 +89,8 @@ class Catalog {
       audio: (p.a || []).map((a, i) => ({ i, lang: langName(a.lang), codec: a.codec, ch: a.ch, title: a.title, ad: a.ad })),
       subs: [
         ...item.subs.map((s, i) => ({ key: `f${i}`, lang: langName(s.lang), sdh: s.sdh, forced: s.forced })),
-        ...(p.s || []).map((s, i) => ({ s, i })).filter((x) => x.s.text).map((x) => ({ key: `e${x.i}`, lang: langName(x.s.lang), sdh: x.s.sdh, forced: x.s.forced, embedded: true }))
+        ...(p.s || []).map((s, i) => ({ s, i })).filter((x) => x.s.text).map((x) => ({ key: `e${x.i}`, lang: langName(x.s.lang), sdh: x.s.sdh, forced: x.s.forced, embedded: true })),
+        ...(this.autoSub?.(item) ? [{ key: 'a0', lang: 'English', forced: true, auto: true }] : [])
       ],
       playback: this.playbackPlan(item),
       vr: this.vrInfo(item)

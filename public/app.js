@@ -407,7 +407,7 @@ on(/^\/title\/(\w+)$/, async (m, q) => {
           <div class="thumb" style="--c:${bg};--f:${fg}"><span class="ph-title" style="font-size:16px">${it.private ? '' : 'E' + e.episode}</span>${imgTag(e.thumb)}${pct ? `<div class="bar"><i style="width:${pct}%"></i></div>` : ''}</div>
           <div class="t"><b>${it.private ? '' : e.episode + '. '}${esc(e.title)}</b><span class="muted" style="font-size:13px">${esc(fmtRun(e.runtime))}${p?.done ? ' · Watched' : ''}</span>${e.plot ? `<p>${esc(e.plot)}</p>` : ''}</div></a>`; }).join('')}</div></section>` : ''}
       ${it.cast?.length ? `<section class="stack"><h2 style="font-size:22px">Cast</h2><div class="cast">${it.cast.slice(0, 10).map((c) => `<div class="person"><span class="face" aria-hidden="true">${esc(c.name.split(' ').map((x) => x[0]).slice(0, 2).join(''))}</span><span>${esc(c.name)}</span>${c.role ? `<span class="muted" style="font-size:13px">${esc(c.role)}</span>` : ''}</div>`).join('')}</div></section>` : ''}
-      ${S.me.admin && !it.private && (it.type === 'movie' || it.type === 'show') ? `<p class="muted" style="margin:0;font-size:14px">Wrong poster or details? Rename the ${it.type === 'show' ? 'show\u2019s folder' : 'file or its folder'} to the exact title and year, e.g. <code>${esc(it.type === 'show' ? 'Northbound (2023)' : 'The Long Harbour (2024)')}</code>, and it updates on the next scan. <button class="btn small" id="refreshinfo" style="margin-left:6px">Refresh info</button></p>` : ''}
+      ${S.me.admin && !it.private && (it.type === 'movie' || it.type === 'show') ? `<p class="muted" style="margin:0;font-size:14px">Wrong poster or details? Rename the ${it.type === 'show' ? 'show\u2019s folder' : 'file or its folder'} to the exact title and year, e.g. <code>${esc(it.type === 'show' ? 'Northbound (2023)' : 'The Long Harbour (2024)')}</code>, and it updates on the next scan. <button class="btn small" id="refreshinfo" style="margin-left:6px">Refresh info</button>${S.server.translateOn && it.type === 'movie' ? ' <button class="btn small" id="trbtn">Foreign-language subtitles</button>' : ''}</p>` : ''}
       ${it.similar?.length ? `<section class="rowsec"><div class="rowhead"><h2 style="font-size:22px">More like this</h2></div><div class="scroller">${it.similar.map((s) => posterCard(s)).join('')}</div></section>` : ''}
     </div>
     ${fileItem ? `<aside class="panel stack"><h2 style="font-size:18px">File info</h2><dl class="info">
@@ -421,6 +421,14 @@ on(/^\/title\/(\w+)$/, async (m, q) => {
   $('#list').onclick = async (e) => { const r = await post('/api/list/' + it.id); const b = e.currentTarget; b.classList.toggle('on', r.inList); b.setAttribute('aria-pressed', r.inList); b.innerHTML = r.inList ? I.check(18) + 'In My List' : I.plus(18) + 'My List'; toast(r.inList ? 'Added to My List' : 'Removed from My List'); };
   $$('[data-rate]').forEach((b) => b.onclick = async () => { const r = await post('/api/rate/' + it.id, { r: +b.dataset.rate }); $$('[data-rate]').forEach((x) => { const onx = +x.dataset.rate === r.myRating; x.setAttribute('aria-pressed', onx); x.style.cssText = onx ? 'background:var(--accent);color:var(--on-accent);border-color:var(--accent)' : ''; }); toast(r.myRating === 2 ? 'Loved it — we’ll find more like this' : r.myRating ? 'Thanks, noted' : 'Rating removed'); });
   $('#watched').onclick = async () => { await post('/api/watched/' + it.id, { watched: true }); toast('Marked as watched'); route(); };
+  $('#trbtn')?.addEventListener('click', async () => {
+    try {
+      const st = await api('/api/translate/' + it.id);
+      if (st.status === 'done' && st.lines && !confirm(`${st.lines} lines were made (${(st.langs || []).join(', ')}). Make them again?`)) return;
+      const r = await post('/api/translate/' + it.id);
+      toast(r.status === 'running' ? 'Working on it now…' : `Added to the list${r.ahead ? ` (${r.ahead} ahead)` : ''}. Turn the subtitles on from the player once it’s done.`);
+    } catch (e) { toast(e.message); }
+  });
   $('#refreshinfo')?.addEventListener('click', async () => { await post('/api/refresh/' + it.id); toast('Looking it up again…'); setTimeout(route, 4000); });
   bindFolder(it.folder);
   $('#season')?.addEventListener('change', (e) => go(`/title/${it.id}?s=${e.target.value}`, true));
@@ -607,7 +615,7 @@ function mountPlayer(it, startT) {
     for (const c of subCues) { const s = c.s - P.offset, e = c.e - P.offset; if (e > 0) { try { track.addCue(new VTTCue(Math.max(0, s), e, c.t)); } catch {} } }
     track.mode = vv ? 'hidden' : 'showing';
   }
-  async function setSub(key) {
+  async function setSub(key, quiet) {
     P.sub = key; subCues = [];
     if (key) {
       try {
@@ -619,7 +627,8 @@ function mountPlayer(it, startT) {
         }
       } catch { toast('Couldn’t load those subtitles'); P.sub = null; }
     }
-    applyCues(); post('/api/prefs', { subLang: key ? (it.subs.find((s) => s.key === key)?.lang || '') : '' }).catch(() => {});
+    applyCues();
+    if (!quiet) api('/api/prefs', { method: 'PUT', body: { subLang: key ? (it.subs.find((s) => s.key === key && !s.forced)?.lang || '') : '' } }).catch(() => {});
   }
   // Safari / iPhone / iPad: converted video arrives as HLS (Apple's streaming format) instead of one long stream
   const useHLS = /Apple/.test(navigator.vendor || '') && !!v.canPlayType('application/vnd.apple.mpegurl');
@@ -657,7 +666,7 @@ function mountPlayer(it, startT) {
   function playInApp(t) {
     if (handedOff) return 'native'; handedOff = true;
     v.pause(); v.removeAttribute('src'); try { v.load(); } catch {}
-    location.href = `/app/play/${it.id}?t=${Math.floor(t || 0)}&dur=${Math.round(dur() || 0)}&title=${encodeURIComponent(it.title || '')}&conv=${conv().full ? 1 : 0}`;
+    location.href = `/app/play/${it.id}?t=${Math.floor(t || 0)}&dur=${Math.round(dur() || 0)}&title=${encodeURIComponent(it.title || '')}&conv=${conv().full ? 1 : 0}${P.sub ? '&sub=' + P.sub : ''}`;
     setTimeout(exit, 400);
     return 'native';
   }
@@ -808,7 +817,7 @@ function mountPlayer(it, startT) {
   const togglePop = (html, bind) => { if (!pop.hidden && pop.dataset.k === html.slice(0, 40)) { pop.hidden = true; return; } pop.innerHTML = html; pop.dataset.k = html.slice(0, 40); pop.hidden = false; bind?.(pop); $('button', pop)?.focus(); };
   $('#pspeed') && ($('#pspeed').onclick = () => togglePop(`<div class="colm"><b>SPEED</b>${[0.5, 0.75, 1, 1.25, 1.5, 2].map((s) => `<button class="opt ${s === P.speed ? 'on' : ''}" data-s="${s}">${s}×</button>`).join('')}</div>`, (p) => $$('[data-s]', p).forEach((b) => b.onclick = () => { P.speed = +b.dataset.s; v.playbackRate = P.speed; $('#pspeed').textContent = P.speed + '×'; pop.hidden = true; })));
   $('#pcc') && ($('#pcc').onclick = () => togglePop(`<div class="colm"><b>AUDIO</b>${(it.audio.length ? it.audio : [{ i: 0, lang: 'Default' }]).map((a) => `<button class="opt ${a.i === P.audio ? 'on' : ''}" data-a="${a.i}">${esc(a.lang)}${a.ch >= 6 ? ' 5.1' : ''}${a.ad ? ' · Audio description' : ''}${a.title && !a.ad ? ' · ' + esc(a.title) : ''}</button>`).join('')}</div>
-    <div class="colm"><b>SUBTITLES</b><button class="opt ${!P.sub ? 'on' : ''}" data-sub="">Off</button>${it.subs.map((s) => `<button class="opt ${P.sub === s.key ? 'on' : ''}" data-sub="${s.key}">${esc(s.lang)}${s.sdh ? ' [CC]' : ''}${s.forced ? ' (forced)' : ''}</button>`).join('')}</div>`, (p) => {
+    <div class="colm"><b>SUBTITLES</b><button class="opt ${!P.sub ? 'on' : ''}" data-sub="">Off</button>${it.subs.map((s) => `<button class="opt ${P.sub === s.key ? 'on' : ''}" data-sub="${s.key}">${esc(s.lang)}${s.sdh ? ' [CC]' : ''}${s.auto ? ' (foreign parts, made on your NAS)' : s.forced ? ' (foreign parts)' : ''}</button>`).join('')}</div>`, (p) => {
     $$('[data-a]', p).forEach((b) => b.onclick = () => { const a = +b.dataset.a; if (a === P.audio) return; if (!S.server.hasFfmpeg) return toast('Switching audio needs ffmpeg on the server'); P.audio = a; if (P.mode === 'direct') P.mode = 'remux'; if (a === 0 && plan.mode === 'direct') P.mode = 'direct'; load(now()); pop.hidden = true; });
     $$('[data-sub]', p).forEach((b) => b.onclick = () => { setSub(b.dataset.sub || null); pop.hidden = true; });
   }));
@@ -919,7 +928,13 @@ function mountPlayer(it, startT) {
   // start
   if (P.mode === 'convert') toast('This video is being converted on the server, which uses more power.');
   if (plan.warn) toast(plan.warn);
-  const pref = S.prefs.subLang; if (pref) { const s = it.subs.find((x) => x.lang === pref); if (s) setSub(s.key); }
+  const pref = S.prefs.subLang; const prefSub = pref && it.subs.find((x) => x.lang === pref && !x.forced);
+  if (prefSub) setSub(prefSub.key, true);
+  else if (S.prefs.forcedSubs !== false) {   // English film with lines in another language: show just those lines
+    const en = (x) => /^english$/i.test(x.lang) || x.lang === 'Unknown';
+    const f = it.subs.find((x) => x.forced && en(x) && !x.auto) || it.subs.find((x) => x.auto) || it.subs.find((x) => x.forced && en(x));
+    if (f) setSub(f.key, true);
+  }
   checkSize().then(() => { if (precheck(startT) === 'native') return; if (P.mode === 'convert') toast(it.vr?.label ? 'Converting this VR video for this browser…' : 'This video is being converted on the server.'); load(startT); }); pl.focus(); poke();
 }
 
@@ -1105,8 +1120,16 @@ on(/^\/settings$/, async () => {
     </section>
     <section class="panel stack" style="gap:0"><h2 style="font-size:22px">${esc(S.me.name)}’s playback</h2>
       ${sw('autoplayNext', S.prefs.autoplayNext !== false, 'Play next episode automatically', 'Shows a 10-second countdown first.')}
+      ${sw('forcedSubs', S.prefs.forcedSubs !== false, 'Subtitles for foreign-language parts', 'When an English movie has a scene in another language, show English subtitles for just those lines.')}
       <div class="lrow"><label class="field grow">Subtitle size<select id="subsize" class="input"><option value="1em">Normal</option><option value="1.3em">Large</option><option value="1.6em">Extra large</option></select></label></div>
     </section>
+    ${admin ? `<section class="panel stack" style="gap:0" id="trsec"><h2 style="font-size:22px">Foreign-language subtitles</h2>
+      <p class="muted" style="margin:4px 0 8px;font-size:14px">Your NAS listens to English movies and shows, finds the parts spoken in another language, and writes English subtitles for just those lines. It all happens on the NAS: nothing is sent anywhere. It works slowly in the background at the lowest priority, and waits while the NAS is converting video for someone. Movies that already come with these subtitles are skipped.</p>
+      ${sw('trOn', !!s.translate?.on, 'Make subtitles for foreign-language parts', 'The first time, downloads a speech model (75–466 MB) once.')}
+      ${sw('trAuto', !!s.translate?.auto, 'Do it automatically for new movies and shows', 'Otherwise use “Check my whole library” below, or the button on a movie’s page.')}
+      <div class="lrow"><label class="field grow">Quality<select id="trModel" class="input"><option value="tiny">Fastest (rougher), 75 MB</option><option value="base">Balanced (recommended), 142 MB</option><option value="small">Best (about 3× slower), 466 MB</option></select></label></div>
+      <div class="lrow"><span class="grow muted" id="trStatus" style="font-size:14px">…</span><button class="btn small" id="trAll">Check my whole library</button></div>
+    </section>` : ''}
     ${admin ? `<section class="panel stack" style="gap:0"><h2 style="font-size:22px">Server performance</h2><p class="muted" style="margin:4px 0 8px;font-size:14px">Lumenflix plays files exactly as they are whenever it can. These control what happens when a file won’t play directly.</p>
       ${sw('allowRemux', s.allowRemux, 'Convert sound when needed', `Copies the picture as-is and only converts the audio (for Dolby/DTS files or other containers). Light on the NAS.${S.server.hasFfmpeg ? '' : ' Needs ffmpeg, which isn’t installed.'}`)}
       ${sw('allowFullConvert', s.allowFullConvert, 'Convert video when needed', 'Re-encodes old formats (AVI, WMV, MPEG-2) to 720p while playing. Uses a lot of processor power, so it’s off by default.')}
@@ -1159,12 +1182,29 @@ on(/^\/settings$/, async () => {
     $$('[data-revoke]', box).forEach((b) => b.onclick = async () => { if (!confirm('Sign this phone out? It will need to connect again.')) return; await api('/api/devices/' + b.dataset.revoke, { method: 'DELETE' }); b.closest('.lrow').remove(); toast('Signed out'); });
   })();
   const subsize = store.get('subsize', '1em'); $('#subsize').value = subsize;
+  async function trRefresh() {
+    const el = $('#trStatus'); if (!el) return;
+    try {
+      const t = await api('/api/translate');
+      $('#trModel').value = t.model;
+      el.textContent = !t.available ? 'Update Lumenflix (redeploy) to use this: this version doesn’t include the speech tool.'
+        : !t.on ? 'Off.'
+        : t.download?.error ? `Couldn’t download the speech model: ${t.download.error}. It will try again in a few minutes.`
+        : t.download ? `Downloading the ${t.download.model} speech model… ${t.download.pct}%`
+        : t.running ? `${t.paused ? 'Paused while the NAS converts video · ' : ''}Working on “${t.running.title}” ${t.running.pct}% · ${t.queued} waiting · ${t.withLines} with subtitles so far`
+        : `${t.queued ? t.queued + ' waiting · ' : ''}${t.done} checked, ${t.withLines} had foreign-language parts${t.failed ? ` · ${t.failed} couldn’t be done${t.lastError ? ' (' + t.lastError + ')' : ''}` : ''}.`;
+    } catch { el.textContent = ''; }
+  }
+  if ($('#trsec')) { trRefresh(); const iv = setInterval(() => { if (!document.body.contains($('#trsec'))) return clearInterval(iv); trRefresh(); }, 5000); }
+  $('#trModel')?.addEventListener('change', async (e) => { try { await api('/api/translate', { method: 'PUT', body: { model: e.target.value } }); toast('Saved'); trRefresh(); } catch (er) { toast(er.message); } });
+  $('#trAll')?.addEventListener('click', async () => { try { const r = await post('/api/translate-all'); toast(r.added ? `Added ${r.added} to the list` : 'Nothing new to check'); trRefresh(); } catch (e) { toast(e.message); } });
   $('#subsize').onchange = (e) => { store.set('subsize', e.target.value); document.documentElement.style.setProperty('--subsize', e.target.value); };
   $$('[data-sw]').forEach((b) => b.onclick = async () => {
     const k = b.dataset.sw; const val = b.getAttribute('aria-checked') !== 'true';
     if (k === 'lite') { S.lite = val; store.set('lite', val); document.documentElement.classList.toggle('lite', val); }
     else if (k === 'tint') { S.tint = val; store.set('tint', val); }
-    else if (k === 'autoplayNext') { S.prefs = await api('/api/prefs', { method: 'PUT', body: { autoplayNext: val } }); }
+    else if (k === 'autoplayNext' || k === 'forcedSubs') { S.prefs = await api('/api/prefs', { method: 'PUT', body: { [k]: val } }); }
+    else if (k === 'trOn' || k === 'trAuto') { try { await api('/api/translate', { method: 'PUT', body: { [k === 'trOn' ? 'on' : 'auto']: val } }); } catch (e) { return toast(e.message); } S.server.translateOn = k === 'trOn' ? val : S.server.translateOn; trRefresh(); }
     else await api('/api/settings', { method: 'PUT', body: { [k]: val } });
     b.setAttribute('aria-checked', val);
   });

@@ -150,6 +150,13 @@ Lumenflix is built to be safe to reach through a remote link, as long as you set
 
 **The Android app** stores no password. Signing in gives the phone its own random key, kept encrypted by Android's hardware keystore; the server stores only a fingerprint of it, so a copy of the server's files can't be used to sign in. Each phone can be signed out from Settings. At home the app only accepts your NAS's own certificate (pinned when you sign in); away it uses normal https checks. It never loads other websites inside the app, asks for no camera, location or contacts access, and is excluded from phone backups. One-time connect links expire after 10 minutes and work once; the app always asks before using one.
 
+## Foreign-language subtitles
+
+English movies with a scene in another language get English subtitles for just those lines, automatically:
+
+- **Forced subtitles** that come with a movie (inside the file, or next to it as `Movie.en.forced.srt`) are switched on by themselves when you play it. Each profile can turn this off in Settings.
+- **Made on your NAS** for movies that don't have them: turn on **Settings → Foreign-language subtitles**. Lumenflix downloads a speech model once (whisper.cpp; 75–466 MB, checked against its published fingerprint), then listens to each English soundtrack at the lowest priority, finds stretches that are clearly another language, and translates only those. Nothing is sent anywhere. It pauses while the NAS is converting video for someone. Expect roughly the length of the movie (or more) per film on a NAS processor; each movie is done once.
+
 ## Without Docker
 
 You need Node.js 20 or later. ffmpeg is optional.

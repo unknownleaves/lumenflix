@@ -22,7 +22,8 @@ class Store {
         liveM3u: '',
         onlineMeta: true,          // fetch posters + info from the web by title
         tmdbKey: '',               // optional: better matches with a free TMDB key
-        serverName: 'Lumenflix'
+        serverName: 'Lumenflix',
+        translate: { on: false, model: 'base', auto: false }   // subtitles for foreign-language parts, made on the NAS
       }),
       profiles: this.load('profiles.json', []),
       userdata: this.load('userdata.json', {}),   // profileId -> {progress, list, ratings, moments, reminders, prefs}
@@ -32,7 +33,8 @@ class Store {
       markers: this.load('markers.json', {}),     // showId|itemId -> {introStart, introEnd}
       firstSeen: this.load('firstseen.json', {}), // relPath -> timestamp
       meta: this.load('meta.json', {}),           // online lookups, keyed by type|title|year
-      formats: this.load('formats.json', {})      // VR/3D format chosen for a video: itemId -> {projection, stereo, swap}
+      formats: this.load('formats.json', {}),     // VR/3D format chosen for a video: itemId -> {projection, stereo, swap}
+      translations: this.load('translations.json', {}) // English subtitles made on the NAS for foreign-language parts: fileKey -> status
     };
     this.save('settings');
   }

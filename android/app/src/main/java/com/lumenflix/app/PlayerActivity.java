@@ -15,6 +15,9 @@ import android.widget.Toast;
 import androidx.media3.common.C;
 import androidx.media3.common.ForwardingPlayer;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.MimeTypes;
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.Timeline;
@@ -40,7 +43,7 @@ import java.util.concurrent.Executors;
  */
 @UnstableApi
 public class PlayerActivity extends Activity {
-    static final String X_BASE = "base", X_ID = "id", X_START = "t", X_TITLE = "title", X_DUR = "dur", X_TOKEN = "tok", X_PIN = "pin", X_CONVERT = "conv";
+    static final String X_BASE = "base", X_ID = "id", X_START = "t", X_TITLE = "title", X_DUR = "dur", X_TOKEN = "tok", X_PIN = "pin", X_CONVERT = "conv", X_SUB = "sub";
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService bg = Executors.newSingleThreadExecutor();
@@ -48,6 +51,7 @@ public class PlayerActivity extends Activity {
     private PlayerView view;
     private String base, id, token, pin;
     private boolean canConvert;
+    private String sub;   // subtitles chosen in Lumenflix (e.g. the foreign-language parts), shown here too
     private double knownDur;
     // mode: 0 = the original file, 1 = server converts the sound only, 2 = server converts the video
     private int mode = 0;
@@ -62,6 +66,7 @@ public class PlayerActivity extends Activity {
         token = getIntent().getStringExtra(X_TOKEN);
         pin = getIntent().getStringExtra(X_PIN);
         canConvert = getIntent().getBooleanExtra(X_CONVERT, false);
+        sub = getIntent().getStringExtra(X_SUB);
         knownDur = getIntent().getDoubleExtra(X_DUR, 0);
         if (base == null || id == null || !id.matches("[A-Za-z0-9_-]{1,64}")) { finish(); return; }
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -94,7 +99,13 @@ public class PlayerActivity extends Activity {
         }
         checkedTracks = false;
         final String t = token, p = pin;
-        ProgressiveMediaSource src = new ProgressiveMediaSource.Factory(() -> new NetDataSource(t, p)).createMediaSource(MediaItem.fromUri(url));
+        MediaItem.Builder mi = new MediaItem.Builder().setUri(url);
+        if (sub != null && mode == 0) {   // converted streams start part-way, so their subtitle times wouldn't line up
+            mi.setSubtitleConfigurations(java.util.Collections.singletonList(
+                new MediaItem.SubtitleConfiguration.Builder(android.net.Uri.parse(base + "/subs/" + id + "/" + sub + ".vtt"))
+                    .setMimeType(MimeTypes.TEXT_VTT).setLanguage("en").setSelectionFlags(C.SELECTION_FLAG_DEFAULT | C.SELECTION_FLAG_FORCED).build()));
+        }
+        MediaSource src = new DefaultMediaSourceFactory(this).setDataSourceFactory(() -> new NetDataSource(t, p)).createMediaSource(mi.build());
         exo.setMediaSource(src);
         exo.prepare();
         if (mode == 0 && atMs > 0) exo.seekTo(atMs);

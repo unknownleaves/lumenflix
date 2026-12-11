@@ -13,6 +13,7 @@ const { Catalog, maturity } = require('./catalog');
 const { Online } = require('./online');
 const SEC = require('./security');
 const { Devices } = require('./devices');
+const { Translator } = require('./translate');
 
 const PORT = +process.env.PORT || 8787;
 const DATA = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
@@ -37,6 +38,8 @@ const devices = new Devices(store, () => store.get('settings').secret);
 let certFp = '';   // fingerprint of the secure address's certificate, so the app can recognise this server at home
 const APP_URL = 'https://github.com/unknownleaves/lumenflix/releases/latest/download/Lumenflix.apk';
 const active = { direct: new Set(), convert: new Map() };
+const translator = new Translator(store, lib, log, () => active.convert.size > 0);   // waits while the NAS is converting video for someone
+cat.autoSub = (it) => translator.subFor(it);
 
 // ---------------- helpers ----------------
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.webm': 'video/webm', '.mkv': 'video/x-matroska', '.mov': 'video/quicktime', '.avi': 'video/x-msvideo', '.ts': 'video/mp2t', '.vtt': 'text/vtt; charset=utf-8' };
@@ -183,6 +186,7 @@ async function liveChannels() {
 const norm = (s) => String(s || '').toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]+/g, ' ').replace(/\b(the|a|an)\b/g, '').trim();
 lib.onScan = () => {
   online.afterScan();
+  translator.afterScan();
   const reqs = store.get('requests'); let changed = false;
   for (const r of reqs) {
     if (r.status === 'arrived') continue;
@@ -201,7 +205,7 @@ route('GET', '/api/state', (req, res, { profile }) => json(res, {
   serverName: store.get('settings').serverName, profiles: store.get('profiles').map(pubProfile), profile: profile ? pubProfile(profile) : null,
   prefs: profile ? store.user(profile.id).prefs : null, hasFfmpeg: lib.hasFfmpeg, scanning: lib.scanning, lastScan: lib.lastScan,
   libraries: lib.libs.map((l) => ({ name: l.name, type: l.type, path: l.path, ok: fs.existsSync(l.path), count: lib.all().filter((i) => i.lib === l.name && i.type !== 'episode').length })),
-  live: !!store.get('settings').liveM3u, httpsPort: httpsOn ? HTTPS_PORT : null,
+  live: !!store.get('settings').liveM3u, httpsPort: httpsOn ? HTTPS_PORT : null, translateOn: !!store.get('settings').translate?.on,
   house: !!PASSWORD,
   remoteAddress: profile?.admin ? store.get('settings').remoteAddress || '' : undefined,
   security: { password: !!PASSWORD, remote: SEC.isRemote(req), adminsWithoutPin: store.get('profiles').filter((p) => p.admin && !p.pin).map((p) => p.name), profilesWithoutPin: store.get('profiles').filter((p) => !p.pin && !p.kids).length },
@@ -321,7 +325,7 @@ route('POST', '/api/moments', async (req, res, { profile }) => {
   u.moments = u.moments.slice(0, 200); store.touchUser(); json(res, { ok: true });
 });
 route('DELETE', '/api/moments/:mid', (req, res, { profile, params }) => { const u = store.user(profile.id); u.moments = u.moments.filter((m) => m.mid !== params.mid); store.touchUser(); json(res, { ok: true }); });
-route('PUT', '/api/prefs', async (req, res, { profile }) => { const b = await body(req); const u = store.user(profile.id); if ('autoplayNext' in b) u.prefs.autoplayNext = !!b.autoplayNext; if (b.subLang !== undefined) u.prefs.subLang = String(b.subLang || ''); if (b.subSize) u.prefs.subSize = String(b.subSize); store.touchUser(); json(res, u.prefs); });
+route('PUT', '/api/prefs', async (req, res, { profile }) => { const b = await body(req); const u = store.user(profile.id); if ('autoplayNext' in b) u.prefs.autoplayNext = !!b.autoplayNext; if ('forcedSubs' in b) u.prefs.forcedSubs = !!b.forcedSubs; if (b.subLang !== undefined) u.prefs.subLang = String(b.subLang || ''); if (b.subSize) u.prefs.subSize = String(b.subSize); store.touchUser(); json(res, u.prefs); });
 
 route('GET', '/api/my', (req, res, { profile }) => {
   const u = store.user(profile.id), top = cat.top10();
@@ -412,6 +416,42 @@ route('PUT', '/api/settings', async (req, res, { profile }) => {
   store.save('settings');
   if ('onlineMeta' in b || 'tmdbKey' in b) online.afterScan();
   json(res, pubSettings());
+});
+// ---- foreign-language subtitles made on the NAS (admins) ----
+route('GET', '/api/translate', (req, res, { profile }) => { if (!isAdmin(profile)) return fail(res, 403, 'Admins only'); json(res, translator.state()); });
+route('PUT', '/api/translate', async (req, res, { profile }) => {
+  if (!isAdmin(profile)) return fail(res, 403, 'Admins only');
+  const b = await body(req), s = store.get('settings'), t = { ...(s.translate || {}) };
+  if ('model' in b) { if (!['tiny', 'base', 'small'].includes(b.model)) return fail(res, 400, 'Unknown model'); t.model = b.model; }
+  if ('auto' in b) t.auto = !!b.auto;
+  if ('on' in b) t.on = !!b.on;
+  if (t.on && !translator.state().available) return fail(res, 400, 'This Lumenflix image doesn’t include the speech tool. Update Lumenflix (redeploy) and try again.');
+  s.translate = t; store.save('settings');
+  if (!t.on) translator.stop();
+  else { translator.ensureModel(t.model); if (t.auto) translator.enqueueAll(); }
+  json(res, translator.state());
+});
+route('POST', '/api/translate-all', (req, res, { profile }) => {
+  if (!isAdmin(profile)) return fail(res, 403, 'Admins only');
+  if (!translator.cfg().on) return fail(res, 400, 'Turn on foreign-language subtitles first');
+  json(res, { added: translator.enqueueAll(), ...translator.state() });
+});
+route('GET', '/api/translate/:id', (req, res, { profile, params }) => {
+  if (!isAdmin(profile)) return fail(res, 403, 'Admins only');
+  const it = lib.get(params.id); if (!it?.file) return fail(res, 404, 'Not found');
+  json(res, { ...translator.statusFor(it), on: !!translator.cfg().on, english: translator.audioIndex(it) != null, hasForced: translator.hasForcedEnglish(it) });
+});
+route('POST', '/api/translate/:id', (req, res, { profile, params }) => {
+  if (!isAdmin(profile)) return fail(res, 403, 'Admins only');
+  if (!translator.cfg().on) return fail(res, 400, 'Turn on foreign-language subtitles in Settings first');
+  const it = lib.get(params.id); if (!it?.file) return fail(res, 404, 'Not found');
+  const why = translator.enqueue(it, true); if (why) return fail(res, 400, why);
+  json(res, translator.statusFor(it));
+});
+route('DELETE', '/api/translate/:id', (req, res, { profile, params }) => {
+  if (!isAdmin(profile)) return fail(res, 403, 'Admins only');
+  const it = lib.get(params.id); if (!it?.file) return fail(res, 404, 'Not found');
+  translator.remove(it); json(res, translator.statusFor(it));
 });
 route('POST', '/api/refresh/:id', (req, res, { profile, params }) => {
   if (!isAdmin(profile)) return fail(res, 403, 'Admins only');
@@ -521,6 +561,10 @@ route('GET', '/subs/:id/:key', async (req, res, { profile, params }) => {
     const s = it.subs[+key.slice(1)]; if (!s) return fail(res, 404, 'Not found');
     const txt = fs.readFileSync(s.file, 'utf8');
     return send(res, 200, s.file.endsWith('.vtt') ? txt : srtToVtt(txt), MIME['.vtt'], { 'Cache-Control': 'private, max-age=3600' });
+  }
+  if (key === 'a0') {   // made on the NAS: English for the foreign-language parts
+    const f = translator.subFor(it); if (!f) return fail(res, 404, 'Not found');
+    return send(res, 200, srtToVtt(fs.readFileSync(f, 'utf8')), MIME['.vtt'], { 'Cache-Control': 'private, no-cache' });
   }
   if (key[0] === 'e' && lib.hasFfmpeg) {
     const cache = path.join(store.dir, 'cache', 'subs', hid(it.file.key + it.file.mtime + key) + '.vtt');
