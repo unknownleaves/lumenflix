@@ -394,6 +394,7 @@ on(/^\/title\/(\w+)$/, async (m, q) => {
         ${it.tagline ? `<p class="soft" style="margin:0;font-style:italic">${esc(it.tagline)}</p>` : ''}
         <div class="row-h" style="margin-top:6px">
           <a class="btn primary" href="${playHref}">${I.play()}${esc(playLabel)}</a>
+          ${resume && resume.pos > 30 ? `<a class="btn" href="/watch/${resume.id}">Start from the beginning</a>` : ''}
           ${it.hasTrailer ? `<button class="btn" id="trailer">Trailer</button>` : ''}
           <button class="btn ${it.inList ? 'on' : ''}" id="list" aria-pressed="${it.inList}">${it.inList ? I.check(18) + 'In My List' : I.plus(18) + 'My List'}</button>
           <div class="rate" role="group" aria-label="Rate this">${[[-1, I.thumbDown(18), 'Not for me'], [1, I.thumbUp(18), 'I like this'], [2, I.heart(18), 'Love this']].map(([r, ic, l]) => `<button class="iconbtn ${it.myRating === r ? 'on' : ''}" data-rate="${r}" aria-label="${l}" aria-pressed="${it.myRating === r}" title="${l}" style="${it.myRating === r ? 'background:var(--accent);color:var(--on-accent);border-color:var(--accent)' : ''}">${ic}</button>`).join('')}</div>
@@ -605,7 +606,7 @@ function mountPlayer(it, startT) {
           <button class="pib" id="pfull" aria-label="Full screen">${I.full(24)}</button>
         </div></div></div></div>`;
   const pl = $('#pl'), v = $('#v'), seek = $('#seek');
-  const modeText = () => ({ direct: 'Direct play · no converting', remux: 'Playing with converted sound', convert: 'Converting video (uses more power)', live: 'Live' }[P.mode]);
+  const modeText = () => ({ direct: 'Direct play · no converting', remux: plan.why === 'container' && it.audio?.[P.audio]?.codec === 'aac' ? 'Repackaged for this browser · picture and sound unchanged' : 'Playing with converted sound', convert: 'Converting video (uses more power)', live: 'Live' }[P.mode]);
   // subtitles: we load VTT ourselves so cue times can be shifted when playing a converted stream
   let subCues = [];
   const track = v.addTextTrack('subtitles', 'Subtitles', 'en'); track.mode = 'hidden';
@@ -761,7 +762,9 @@ function mountPlayer(it, startT) {
       else { v.pause(); cantPlay(`Its picture is in a format this browser doesn\u2019t support${it.video?.codec === 'hevc' ? ' (HEVC/H.265 \u2014 Safari, Edge with the HEVC extension, and most TVs and phones can play it)' : ''}.`); }
     }
   }, 2000));
-  const precheck = (t) => { if (!it.live && P.mode !== 'convert' && !browserCanPlayVideo()) {
+  const precheck = (t) => {
+    if (nativeOK && it.container === 'mkv') return playInApp(t);   // the app's own player handles MKV properly (jumps stay in sync)
+    if (!it.live && P.mode !== 'convert' && !browserCanPlayVideo()) {
     if (nativeOK) return playInApp(t);
     tried.add('direct'); tried.add('remux');
     if (conv().full) { P.mode = 'convert'; setTimeout(() => toast('This browser can’t play this video’s format, so the server is converting it.'), 300); }

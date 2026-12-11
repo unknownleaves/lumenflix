@@ -95,7 +95,7 @@ function srtToVtt(s) {
 
 // ffmpeg conversion, streamed as fragmented MP4. 'remux' copies the picture (cheap), 'full' re-encodes (expensive).
 // ffmpeg settings shared by the stream (Chrome, Firefox, Android) and HLS (Safari, iPhone, iPad) conversions.
-function convertArgs(input, { t = 0, audio = 0, full = false, live = false, maxW = 1280, src = null, hls = false }) {
+function convertArgs(input, { t = 0, audio = 0, full = false, live = false, maxW = 1280, src = null, srcA = null, hls = false }) {
   const args = ['-hide_banner', '-loglevel', 'error'];
   // Output width: normal videos 1280 (1920 with hardware), VR up to 3840 with hardware or 2560 on the processor.
   const hw = full && lib.hw && !live;
@@ -109,7 +109,8 @@ function convertArgs(input, { t = 0, audio = 0, full = false, live = false, maxW
   if (hw && h) args.push('-vf', `scale_vaapi=w=${w}:h=${h}:format=nv12`, '-c:v', 'h264_vaapi', '-qp', '23', '-bf', '0');
   else if (full) args.push('-c:v', 'libx264', '-preset', (src?.w || 0) * (src?.h || 0) > 2560 * 1440 || w > 1280 ? 'superfast' : 'veryfast', '-crf', '23', '-vf', `scale='min(${w},iw)':-2:flags=fast_bilinear`, '-pix_fmt', 'yuv420p');
   else { args.push('-c:v', 'copy'); if (src?.codec === 'hevc') args.push('-tag:v', 'hvc1'); }   // Apple devices only play HEVC tagged hvc1
-  args.push('-c:a', 'aac', '-ac', '2', '-b:a', '160k');
+  // AAC sound (most MKVs) is copied as it is: no quality loss, no work. Anything else becomes stereo AAC.
+  if (srcA?.codec === 'aac' && !live) args.push('-c:a', 'copy'); else args.push('-c:a', 'aac', '-ac', '2', '-b:a', '160k');
   return args;
 }
 function convertAllowed(res, full, profile) {
@@ -558,13 +559,13 @@ route('GET', '/api/seekpoint/:id', async (req, res, { profile, params, q }) => {
 route('GET', '/stream/:id/convert', async (req, res, { profile, params, q }) => {
   const it = lib.get(params.id); if (!it?.file || !canPlay(profile, it)) return fail(res, 404, 'Not found');
   const full = q.get('full') === '1', t0 = Math.max(0, +q.get('t') || 0);
-  convert(req, res, it.file.path, { t: full ? t0 : await keyframeAt(it, t0), audio: +q.get('a') || 0, full: q.get('full') === '1', profile, maxW: Math.max(640, Math.min(3840, +q.get('w') || 1280)), src: it.probe?.v });
+  convert(req, res, it.file.path, { t: full ? t0 : await keyframeAt(it, t0), audio: +q.get('a') || 0, full: q.get('full') === '1', profile, maxW: Math.max(640, Math.min(3840, +q.get('w') || 1280)), src: it.probe?.v, srcA: it.probe?.a?.[+q.get('a') || 0] });
 });
 route('POST', '/stream/:id/hls', async (req, res, { profile, params }) => {
   const it = lib.get(params.id); if (!it?.file || !canPlay(profile, it)) return fail(res, 404, 'Not found');
   const b = await body(req);
   const t0 = Math.max(0, +b.t || 0);
-  startHLS(req, res, it.file.path, { t: b.full ? t0 : await keyframeAt(it, t0), audio: Math.max(0, +b.a || 0), full: !!b.full, profile, maxW: Math.max(640, Math.min(3840, +b.w || 1280)), src: it.probe?.v });
+  startHLS(req, res, it.file.path, { t: b.full ? t0 : await keyframeAt(it, t0), audio: Math.max(0, +b.a || 0), full: !!b.full, profile, maxW: Math.max(640, Math.min(3840, +b.w || 1280)), src: it.probe?.v, srcA: it.probe?.a?.[Math.max(0, +b.a || 0)] });
 });
 route('GET', '/hls/:sid/:file', async (req, res, { profile, params }) => {
   const h = hlsSessions.get(params.sid); if (!h || h.profile !== profile.id) return fail(res, 404, 'This stream has ended');

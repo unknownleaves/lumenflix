@@ -112,7 +112,9 @@ class Catalog {
   playbackPlan(item) {
     const s = this.store.get('settings'); const p = item.probe;
     const ext = item.file.ext;
-    const okContainer = ['mp4', 'm4v', 'webm', 'mov', 'mkv'].includes(ext);
+    // MKV is left out on purpose: browsers only half-support it, and jumping in an MKV often puts the sound out of
+    // step. The NAS repackages it on the fly instead (picture and usually sound copied as they are: light work).
+    const okContainer = ['mp4', 'm4v', 'webm', 'mov'].includes(ext);
     const okVideo = !p?.v || ['h264', 'hevc', 'vp8', 'vp9', 'av1'].includes(p.v.codec);
     const badAudio = (p?.a?.[0] && !['aac', 'mp3', 'opus', 'vorbis', 'flac', 'alac'].includes(p.a[0].codec));
     if (okContainer && okVideo && !badAudio) return { mode: 'direct' };
