@@ -1,4 +1,5 @@
 'use strict';
+const IONICE = (() => { try { require('child_process').execFileSync('ionice', ['-c', '3', 'true'], { stdio: 'ignore' }); return true; } catch { return false; } })();
 // Library scanner: walks media folders, parses names + .nfo files, finds artwork and subtitles.
 // Only stat()s files on rescans; ffprobe runs once per new file, one at a time, at low priority.
 const fs = require('fs');
@@ -299,9 +300,14 @@ class Library {
     this.pump();
   }
   thumbPath(it) { return path.join(this.store.dir, 'cache', 'thumbs', id(it.file.key + it.file.mtime) + '.jpg'); }
-  run(cmd, args, timeoutMs = 60000) {
+  // Background work (reading new files, thumbnails): lowest processor priority and, where available, disk access
+  // only when nothing else needs the disk, so it never makes playback stutter. { fast: true } for things the
+  // player is waiting on (like finding where to start after a jump).
+  run(cmd, args, timeoutMs = 60000, { fast = false } = {}) {
     return new Promise((resolve) => {
-      const p = spawn('nice', ['-n', '19', cmd, ...args], { stdio: ['ignore', 'pipe', 'ignore'] });
+      const p = fast ? spawn(cmd, args, { stdio: ['ignore', 'pipe', 'ignore'] })
+        : IONICE ? spawn('ionice', ['-c', '3', 'nice', '-n', '19', cmd, ...args], { stdio: ['ignore', 'pipe', 'ignore'] })
+        : spawn('nice', ['-n', '19', cmd, ...args], { stdio: ['ignore', 'pipe', 'ignore'] });
       let out = ''; p.stdout.on('data', (d) => (out += d));
       const t = setTimeout(() => p.kill('SIGKILL'), timeoutMs);
       p.on('error', () => { clearTimeout(t); resolve(null); });

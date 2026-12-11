@@ -38,14 +38,26 @@ const devices = new Devices(store, () => store.get('settings').secret);
 let certFp = '';   // fingerprint of the secure address's certificate, so the app can recognise this server at home
 const APP_URL = 'https://github.com/unknownleaves/lumenflix/releases/latest/download/Lumenflix.apk';
 const active = { direct: new Set(), convert: new Map() };
-const translator = new Translator(store, lib, log, () => active.convert.size > 0);   // waits while the NAS is converting video for someone
+const translator = new Translator(store, lib, log, () => active.convert.size > 0 || active.direct.size > 0);   // waits while anyone is watching
 cat.autoSub = (it) => translator.subFor(it);
 
 // ---------------- helpers ----------------
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.webm': 'video/webm', '.mkv': 'video/x-matroska', '.mov': 'video/quicktime', '.avi': 'video/x-msvideo', '.ts': 'video/mp2t', '.vtt': 'text/vtt; charset=utf-8' };
+// Text replies (lists, pages, subtitles) are compressed when the browser accepts it: often 3-5x smaller, which is
+// what makes screens appear quickly through a slow or distant connection (like a remote link).
+const zlib = require('zlib');
+const TEXTY = /json|javascript|css|html|text|vtt|svg|xml|mpegurl/i;
+function pickEncoding(req) { const a = String(req?.headers['accept-encoding'] || ''); return /\bbr\b/.test(a) ? 'br' : /\bgzip\b/.test(a) ? 'gzip' : null; }
+function compress(buf, enc, level) {
+  return enc === 'br' ? zlib.brotliCompressSync(buf, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: level ?? 5, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: buf.length } }) : zlib.gzipSync(buf, { level: level ? 9 : 6 });
+}
 function send(res, code, body, type = 'application/json; charset=utf-8', extra = {}) {
-  const data = typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body);
-  res.writeHead(code, { 'Content-Type': type, 'Content-Length': Buffer.byteLength(data), ...extra });
+  let data = typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body);
+  const headers = { 'Content-Type': type, ...extra };
+  const enc = data.length > 1024 && TEXTY.test(type) && !extra['Content-Encoding'] ? pickEncoding(res.req) : null;
+  if (enc) { data = compress(Buffer.from(data), enc); headers['Content-Encoding'] = enc; headers.Vary = 'Accept-Encoding'; }
+  headers['Content-Length'] = Buffer.byteLength(data);
+  res.writeHead(code, headers);
   res.end(data);
 }
 const json = (res, obj, code = 200) => send(res, code, obj);
@@ -68,12 +80,23 @@ function currentProfile(req) {
 const pubProfile = (p) => ({ id: p.id, name: p.name, color: p.color, hasPin: !!p.pin, maturity: p.maturity, kids: !!p.kids, admin: !!p.admin });
 const isAdmin = (p) => !!p?.admin;
 
+const zcache = new Map();
 function serveFile(req, res, file, type, opts = {}) {
   let st; try { st = fs.statSync(file); } catch { return fail(res, 404, 'Not found'); }
   const headers = { 'Content-Type': type || MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', 'Accept-Ranges': 'bytes', 'Last-Modified': st.mtime.toUTCString(), ...(opts.headers || {}) };
   if (opts.cache) headers['Cache-Control'] = opts.cache;
   const etag = `"${st.size.toString(36)}-${Math.floor(st.mtimeMs).toString(36)}"`; headers.ETag = etag;
   if (req.headers['if-none-match'] === etag && !req.headers.range) { res.writeHead(304, headers); return res.end(); }
+  if (!req.headers.range && st.size > 1024 && st.size < 4e6 && TEXTY.test(headers['Content-Type'])) {
+    const enc = pickEncoding(req);
+    if (enc) {
+      const ck = file + '|' + etag + '|' + enc; let z = zcache.get(ck);
+      if (!z) { z = compress(fs.readFileSync(file), enc, enc === 'br' ? 11 : 9); zcache.set(ck, z); if (zcache.size > 200) zcache.delete(zcache.keys().next().value); }
+      delete headers['Accept-Ranges'];
+      res.writeHead(200, { ...headers, 'Content-Encoding': enc, Vary: 'Accept-Encoding', 'Content-Length': z.length });
+      return res.end(req.method === 'HEAD' ? undefined : z);
+    }
+  }
   const range = req.headers.range && req.headers.range.match(/bytes=(\d*)-(\d*)/);
   let start = 0, end = st.size - 1, code = 200;
   if (range) {
@@ -84,7 +107,8 @@ function serveFile(req, res, file, type, opts = {}) {
   headers['Content-Length'] = end - start + 1;
   res.writeHead(code, headers);
   if (req.method === 'HEAD') return res.end();
-  const s = fs.createReadStream(file, { start, end, highWaterMark: 256 * 1024 });
+  // Video: read 1 MB at a time (fewer, larger disk reads and network writes = steadier streaming)
+  const s = fs.createReadStream(file, { start, end, highWaterMark: end - start > 8e6 ? 1024 * 1024 : 256 * 1024 });
   if (opts.track) { const k = {}; active.direct.add(k); const done = () => active.direct.delete(k); s.on('close', done); res.on('close', done); }
   s.pipe(res); res.on('close', () => s.destroy());
 }
@@ -131,7 +155,7 @@ function convertAllowed(res, full, profile) {
 function convert(req, res, input, opts) {
   const { full = false, live = false, profile } = opts;
   if (!convertAllowed(res, full, profile)) return;
-  const args = [...convertArgs(input, opts), '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', 'pipe:1'];
+  const args = [...convertArgs(input, opts), '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-frag_duration', '1000000', 'pipe:1'];
   const proc = spawn('nice', ['-n', full ? '10' : '5', 'ffmpeg', ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
   const key = {}; active.convert.set(key, { proc, profile: profile?.id, full, live });
   let err = ''; proc.stderr.on('data', (d) => { if (err.length < 2000) err += d; });
@@ -152,7 +176,7 @@ function startHLS(req, res, input, opts) {
   if (!convertAllowed(res, full, profile)) return;
   const sid = crypto.randomBytes(9).toString('hex'), dir = path.join(HLS_DIR, sid);
   fs.mkdirSync(dir, { recursive: true });
-  const args = [...convertArgs(input, { ...opts, hls: true }), '-f', 'hls', '-hls_time', '4', '-hls_list_size', '0', '-hls_playlist_type', live ? 'event' : 'event',
+  const args = [...convertArgs(input, { ...opts, hls: true }), '-f', 'hls', '-hls_time', '4', '-hls_init_time', '1', '-hls_list_size', '0', '-hls_playlist_type', live ? 'event' : 'event',
     '-hls_segment_type', 'fmp4', '-hls_fmp4_init_filename', 'init.mp4', '-hls_segment_filename', path.join(dir, 'seg%05d.m4s'), '-hls_flags', 'independent_segments', path.join(dir, 'index.m3u8')];
   const proc = spawn('nice', ['-n', full ? '10' : '5', 'ffmpeg', ...args], { stdio: ['ignore', 'ignore', 'pipe'] });
   const key = {};
@@ -333,6 +357,49 @@ route('POST', '/api/moments', async (req, res, { profile }) => {
 route('DELETE', '/api/moments/:mid', (req, res, { profile, params }) => { const u = store.user(profile.id); u.moments = u.moments.filter((m) => m.mid !== params.mid); store.touchUser(); json(res, { ok: true }); });
 route('PUT', '/api/prefs', async (req, res, { profile }) => { const b = await body(req); const u = store.user(profile.id); if ('autoplayNext' in b) u.prefs.autoplayNext = !!b.autoplayNext; if ('forcedSubs' in b) u.prefs.forcedSubs = !!b.forcedSubs; if (b.subLang !== undefined) u.prefs.subLang = String(b.subLang || ''); if (b.subSize) u.prefs.subSize = String(b.subSize); store.touchUser(); json(res, u.prefs); });
 
+// Remove something from your viewing history (and Continue watching); for a show, all of its episodes.
+route('DELETE', '/api/history/:id', (req, res, { profile, params }) => {
+  const u = store.user(profile.id), it = lib.get(params.id); if (!it) return fail(res, 404, 'Not found');
+  const ids = it.type === 'show' ? [it.id, ...(it.episodeIds || [])] : [it.id];
+  for (const id of ids) delete u.progress[id];
+  store.touchUser(); json(res, { ok: true });
+});
+// "Play something": a random pick you haven't finished, leaning towards genres you've liked.
+route('GET', '/api/surprise', (req, res, { profile }) => {
+  const u = store.user(profile.id);
+  const liked = new Map();
+  for (const [id, r] of Object.entries(u.ratings)) { const i = lib.get(id); if (i && r > 0) for (const g of i.genres || []) liked.set(g, (liked.get(g) || 0) + r); }
+  const pool = cat.shared(profile).filter((i) => (i.type === 'movie' || i.type === 'show') && u.ratings[i.id] !== -1 && !u.progress[i.id]?.done);
+  if (!pool.length) return fail(res, 404, 'Nothing to pick from yet');
+  const w = pool.map((i) => 1 + (i.genres || []).reduce((a, g) => a + (liked.get(g) || 0), 0));
+  let r = Math.random() * w.reduce((a, b) => a + b, 0), pick = pool[0];
+  for (let k = 0; k < pool.length; k++) { r -= w[k]; if (r <= 0) { pick = pool[k]; break; } }
+  json(res, { id: pick.id, title: pick.title });
+});
+// Hide a title from chosen profiles (like Netflix's title restrictions). Admins only.
+route('GET', '/api/block/:id', (req, res, { profile, params }) => {
+  if (!isAdmin(profile)) return fail(res, 403, 'Admins only');
+  json(res, { profiles: store.get('profiles').filter((p) => p.id !== profile.id).map((p) => ({ id: p.id, name: p.name, kids: !!p.kids, hidden: !!p.blocked?.includes(params.id) })) });
+});
+route('PUT', '/api/block/:id', async (req, res, { profile, params }) => {
+  if (!isAdmin(profile)) return fail(res, 403, 'Admins only');
+  if (!lib.get(params.id)) return fail(res, 404, 'Not found');
+  const b = await body(req), hide = new Set(Array.isArray(b.profiles) ? b.profiles.map(String) : []);
+  for (const p of store.get('profiles')) {
+    if (p.id === profile.id) continue;
+    p.blocked = (p.blocked || []).filter((x) => x !== params.id);
+    if (hide.has(p.id)) p.blocked.push(params.id);
+  }
+  store.save('profiles'); json(res, { ok: true, hidden: hide.size });
+});
+// Muted preview for the home page's top banner: only files the browser plays as they are (no NAS work).
+route('GET', '/api/preview/:id', (req, res, { profile, params }) => {
+  let it = lib.get(params.id); if (!it || !canPlay(profile, it) || it.private) return fail(res, 404, 'Not found');
+  if (it.type === 'show') it = cat.episodesOf(it)[0];
+  if (!it?.file || cat.playbackPlan(it).mode !== 'direct') return fail(res, 404, 'No preview');
+  const dur = it.probe?.dur || 0;
+  json(res, { src: `/stream/${it.id}`, start: dur > 600 ? Math.round(dur * 0.22) : Math.round(dur * 0.1) });
+});
 route('GET', '/api/my', (req, res, { profile }) => {
   const u = store.user(profile.id), top = cat.top10();
   const P = (i) => cat.pub(i, profile, top);
@@ -520,6 +587,29 @@ async function memThumb(it) {
   } finally { memBusy--; memWait.shift()?.(); }
 }
 const privateOk = (profile, x) => { const show = lib.get(x.showId || (x.type === 'show' ? x.id : null)); return show ? cat.canSee(show, profile) : canPlay(profile, x); };
+// Preview pictures for the time bar: a small frame at a moment of the video, made when asked and kept only in
+// memory (nothing written to disk). Uses only keyframes, so it's quick even for 4K files.
+const atCache = new Map(); let atBusy = 0;
+route('GET', '/img/:id/at', async (req, res, { profile, params, q }) => {
+  const it = lib.get(params.id); if (!it?.file || !canPlay(profile, it) || !lib.hasFfmpeg) return fail(res, 404, 'Not found');
+  const t = Math.max(0, Math.round((+q.get('t') || 0) / 10) * 10);
+  const ck = it.id + '|' + it.file.mtime + '|' + t;
+  if (atCache.has(ck)) return send(res, 200, atCache.get(ck), 'image/jpeg', { 'Cache-Control': 'private, max-age=86400' });
+  if (atBusy >= 2) return fail(res, 503, 'Busy');   // the player simply asks again a moment later
+  atBusy++;
+  try {
+    const buf = await new Promise((resolve) => {
+      const p = spawn('nice', ['-n', '5', 'ffmpeg', '-v', 'quiet', '-skip_frame', 'nokey', '-ss', String(t), '-i', it.file.path, '-frames:v', '1', '-vf', 'scale=240:-2', '-q:v', '6', '-f', 'image2', '-c:v', 'mjpeg', 'pipe:1'], { stdio: ['ignore', 'pipe', 'ignore'] });
+      const parts = []; p.stdout.on('data', (d) => parts.push(d));
+      const k = setTimeout(() => p.kill('SIGKILL'), 8000);
+      p.on('close', () => { clearTimeout(k); resolve(parts.length ? Buffer.concat(parts) : null); });
+      p.on('error', () => { clearTimeout(k); resolve(null); });
+    });
+    if (!buf) return fail(res, 404, 'No picture');
+    atCache.set(ck, buf); if (atCache.size > 400) atCache.delete(atCache.keys().next().value);
+    send(res, 200, buf, 'image/jpeg', { 'Cache-Control': 'private, max-age=86400' });
+  } finally { atBusy--; }
+});
 route('GET', '/img/:id/:kind', async (req, res, { profile, params }) => {
   const it = lib.get(params.id) || lib.nodes.get(params.id) || lib.pics.get(params.id); if (!it) return fail(res, 404, 'Not found');
   if (it.private || lib.nodes.has(params.id) || lib.pics.has(params.id)) {
@@ -547,7 +637,7 @@ async function keyframeAt(it, t) {
   if (!(t > 0) || !lib.hasFfmpeg) return Math.max(0, t || 0);
   const ck = it.file.key + '|' + it.file.mtime + '|' + Math.round(t * 100);
   if (seekCache.has(ck)) return seekCache.get(ck);
-  const out = await lib.run('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-read_intervals', `${Math.max(0, t - 30)}%${t + 0.05}`, '-show_entries', 'packet=pts_time,flags:format=start_time', '-of', 'json', it.file.path], 10000);
+  const out = await lib.run('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-read_intervals', `${Math.max(0, t - 30)}%${t + 0.05}`, '-show_entries', 'packet=pts_time,flags:format=start_time', '-of', 'json', it.file.path], 10000, { fast: true });
   let k = t;
   try {
     const j = JSON.parse(out), st = parseFloat(j.format?.start_time) || 0; let best = null;
@@ -763,6 +853,10 @@ function schedule() { clearInterval(scanTimer); const m = store.get('settings').
 (async () => {
   await lib.init();
   lib.scan(); schedule();
+  // Keep connections open between requests (no new handshake for every poster and list) and send small
+  // packets straight away (lower latency for the player's requests).
+  server.keepAliveTimeout = 65000; server.headersTimeout = 70000;
+  server.on('connection', (sock) => sock.setNoDelay(true));
   server.listen(PORT, () => log(`Lumenflix running on http://0.0.0.0:${PORT}  (libraries: ${lib.libs.map((l) => `${l.name} -> ${l.path}`).join(', ')})`));
   if (HTTPS_PORT) {
     try {
@@ -777,7 +871,9 @@ function schedule() { clearInterval(scanTimer); const m = store.get('settings').
       // relays such as UGREEN's remote links (…ugdocker.link), which add their own https in front.
       const tlsServer = https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, server.listeners('request')[0]);
       try { certFp = new crypto.X509Certificate(fs.readFileSync(cert)).fingerprint256.replace(/:/g, '').toLowerCase(); } catch {}
+      tlsServer.keepAliveTimeout = 65000; tlsServer.headersTimeout = 70000;
       require('net').createServer((sock) => {
+        sock.setNoDelay(true);
         sock.once('data', (buf) => { sock.pause(); sock.unshift(buf); (buf[0] === 0x16 ? tlsServer : server).emit('connection', sock); process.nextTick(() => sock.resume()); });
         sock.on('error', () => sock.destroy());
       }).listen(HTTPS_PORT, () => { httpsOn = true; log(`secure address (VR headsets, phone motion): https://0.0.0.0:${HTTPS_PORT} (also answers plain http for remote-access relays)`); });

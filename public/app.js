@@ -36,6 +36,8 @@ const I = {
   clips: (s) => sv('<rect x="6" y="3" width="12" height="18" rx="2"/><path d="M11 9v6l4-3z"/>', s),
   fire: (s) => sv('<path d="M12 3c1 4 5 5 5 10a5 5 0 01-10 0c0-3 2-4 2-6 2 1 3 3 3 3s1-3 0-7z"/>', s),
   user: (s) => sv('<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0116 0"/>', s),
+  shuffle: (s) => sv('<path d="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/>', s),
+  moon: (s) => sv('<path d="M21 13A9 9 0 1111 3a7 7 0 0010 10z"/>', s),
   bell: (s) => sv('<path d="M6 8a6 6 0 0112 0c0 7 3 8 3 8H3s3-1 3-8M10 20a2 2 0 004 0"/>', s),
   down: (s) => sv('<path d="M12 3v12M7 10l5 5 5-5M4 21h16"/>', s),
   thumbDown: (s) => sv('<path d="M7 14V3H4v11zM7 14l4 7a2 2 0 002-2v-4h5a2 2 0 002-2l-1-7a2 2 0 00-2-2H7"/>', s),
@@ -255,8 +257,42 @@ function shell(html, active) {
   </header>${drawer(active)}<main>${html}</main>
   <nav class="tabs" aria-label="Main">${[['/', 'Home', I.home], ['/clips', 'Clips', I.clips], ['/new', 'New & Hot', I.fire], ['/search', 'Search', I.search], ['/my', 'My Lumenflix', I.user]].map(([h, t, ic]) => `<a href="${h}" class="${active === h ? 'on' : ''}">${ic(22)}${esc(t)}</a>`).join('')}</nav>`;
 }
-function render(html, active, title) { cleanup(); app.innerHTML = shell(html, active); document.title = title ? `${title} · Lumenflix` : 'Lumenflix'; window.scrollTo(0, 0); }
+// Subtitle appearance (this device): size, colour, background and font
+const SUBSTYLE = {
+  color: { white: '#fff', yellow: '#ffe34d', cyan: '#7fe7ff', green: '#9cff8f' },
+  bg: { box: 'rgba(0,0,0,.6)', solid: 'rgba(0,0,0,.92)', none: 'transparent' },
+  font: { sans: 'system-ui,-apple-system,"Segoe UI",Roboto,sans-serif', serif: 'Georgia,"Times New Roman",serif', mono: 'ui-monospace,Menlo,Consolas,monospace', casual: '"Comic Sans MS","Chalkboard SE","Comic Neue",cursive' }
+};
+function applySubStyle() {
+  const r = document.documentElement.style, st = store.get('substyle', {});
+  r.setProperty('--subcolor', SUBSTYLE.color[st.color] || '#fff');
+  r.setProperty('--subbg', SUBSTYLE.bg[st.bg] || SUBSTYLE.bg.box);
+  r.setProperty('--subfont', SUBSTYLE.font[st.font] || SUBSTYLE.font.sans);
+  r.setProperty('--subshadow', st.bg === 'none' ? '0 0 4px #000, 0 2px 3px #000, 0 0 2px #000' : 'none');
+}
+applySubStyle();
+
+// Muted preview on the home page's top banner (computers and tablets with a mouse; turn off in Settings)
+let heroPrev = null;
+function stopPreview() { if (heroPrev) { clearTimeout(heroPrev.t); clearTimeout(heroPrev.t2); if (heroPrev.v) { heroPrev.v.pause(); heroPrev.v.removeAttribute('src'); try { heroPrev.v.load(); } catch {} heroPrev.v.remove(); } heroPrev = null; } }
+function startPreview(id) {
+  stopPreview();
+  if (!id || S.lite || store.get('previews', true) === false || !matchMedia('(hover: hover) and (min-width: 900px)').matches || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const me = heroPrev = { t: setTimeout(async () => {
+    let pv; try { pv = await api('/api/preview/' + id); } catch { return; }
+    const art = $('.hero .art'); if (heroPrev !== me || !art) return;
+    const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.preload = 'auto'; v.className = 'heropv'; v.setAttribute('aria-hidden', 'true');
+    v.src = pv.src + '#t=' + pv.start; me.v = v;
+    v.addEventListener('playing', () => v.classList.add('on'), { once: true });
+    v.addEventListener('error', () => stopPreview(), { once: true });
+    art.append(v); v.play().catch(() => stopPreview());
+    me.t2 = setTimeout(() => { v.classList.remove('on'); setTimeout(() => { if (heroPrev === me) stopPreview(); }, 900); }, 30000);
+  }, 2500) };
+}
+
+function render(html, active, title) { stopPreview(); cleanup(); app.innerHTML = shell(html, active); document.title = title ? `${title} · Lumenflix` : 'Lumenflix'; window.scrollTo(0, 0); }
 let cleanups = []; function cleanup() { cleanups.forEach((f) => { try { f(); } catch {} }); cleanups = []; }
+const subPrevCss = () => { const st = store.get('substyle', {}); return `color:${SUBSTYLE.color[st.color] || '#fff'};background:${SUBSTYLE.bg[st.bg] || SUBSTYLE.bg.box};font-family:${SUBSTYLE.font[st.font] || SUBSTYLE.font.sans};text-shadow:${st.bg === 'none' ? '0 0 4px #000,0 2px 3px #000' : 'none'};padding:4px 10px;border-radius:4px;font-size:20px`; };
 const loading = () => `<div class="wrap"><p class="muted">Loading…</p></div>`;
 
 // ---------- router ----------
@@ -358,12 +394,14 @@ on(/^\/$/, async () => {
     ${hero ? `<section class="hero" aria-label="Featured"><div class="copy"><span class="eyebrow">${esc(hero.tag || 'From your library')}</span><h1>${esc(hero.title)}</h1>
       <div class="meta">${[hero.year, hero.type === 'show' ? `${hero.seasonCount} season${hero.seasonCount > 1 ? 's' : ''}` : fmtRun(hero.runtime), hero.genres.slice(0, 2).join(', '), hero.rating].filter(Boolean).map((x) => `<span>${esc(x)}</span>`).join('<span>·</span>')}</div>
       ${h.heroPlot ? `<p>${esc(h.heroPlot)}</p>` : ''}
-      <div class="row-h"><a class="btn primary" href="/title/${hero.id}?play=1">${I.play()}Play</a><a class="btn" href="/title/${hero.id}">Details</a></div></div>
+      <div class="row-h"><a class="btn primary" href="/title/${hero.id}?play=1">${I.play()}Play</a><a class="btn" href="/title/${hero.id}">Details</a><button class="btn" id="surprise" title="Pick something for me">${I.shuffle(18)}Play something</button></div></div>
       <div class="art" style="--tint:${pal(hero.id)[0]};${heroArt}"></div></section>` : ''}
     ${empty ? `<div class="empty"><h2 style="color:var(--text);margin-bottom:10px">Your library is empty</h2>Lumenflix is looking in: ${lib.map((l) => `<br><code>${esc(l.path)}</code> ${l.ok ? '' : '(folder not found)'}`).join('')}<br><br>Add videos there, then use <a href="/settings" style="color:var(--accent)">Settings › Scan now</a>.</div>` : ''}
     ${h.rows.filter((r) => r.items.length).map(row).join('')}
     ${statusStrip()}
   </div>`, '/');
+  $('#surprise')?.addEventListener('click', async () => { try { const r = await api('/api/surprise'); toast('Playing ' + r.title); go('/title/' + r.id + '?play=1'); } catch (e) { toast(e.message); } });
+  if (hero && !hero.private) startPreview(hero.id);
   $$('[data-dismiss]').forEach((b) => b.onclick = async () => { await post('/api/remind/' + b.dataset.dismiss); b.closest('.notice').remove(); });
 });
 function statusStrip() {
@@ -398,6 +436,7 @@ on(/^\/(shows|movies|home-videos|library\/[^/]+)$/, async (m, q) => {
     ${d.genres.length > 1 ? `<div class="row-h">${['', ...d.genres].map((g) => `<a class="chip ${g === genre ? 'on' : ''}" style="display:inline-flex;align-items:center" href="${link(g, sort)}">${esc(g || 'All')}</a>`).join('')}</div>` : ''}
     ${d.items.length ? `<div class="grid" ${framed ? 'style="grid-template-columns:repeat(auto-fill,minmax(260px,1fr))"' : ''}>${d.items.map((i) => framed ? wideCard(i, { href: '/title/' + i.id }) : type === 'video' ? wideCard(i) : posterCard(i)).join('')}</div>` : `<div class="empty">Nothing here yet.</div>`}</div>`, '/' + m[1], title);
   $('#sort').onchange = (e) => go(link(genre, e.target.value), true);
+  if (hero && !hero.private) startPreview(hero.id);
 });
 
 // ---------- title ----------
@@ -437,6 +476,7 @@ on(/^\/title\/(\w+)$/, async (m, q) => {
           <div class="t"><b>${it.private ? '' : e.episode + '. '}${esc(e.title)}</b><span class="muted" style="font-size:13px">${esc(fmtRun(e.runtime))}${p?.done ? ' · Watched' : ''}</span>${e.plot ? `<p>${esc(e.plot)}</p>` : ''}</div></a>`; }).join('')}</div></section>` : ''}
       ${it.cast?.length ? `<section class="stack"><h2 style="font-size:22px">Cast</h2><div class="cast">${it.cast.slice(0, 10).map((c) => `<div class="person"><span class="face" aria-hidden="true">${esc(c.name.split(' ').map((x) => x[0]).slice(0, 2).join(''))}</span><span>${esc(c.name)}</span>${c.role ? `<span class="muted" style="font-size:13px">${esc(c.role)}</span>` : ''}</div>`).join('')}</div></section>` : ''}
       ${S.me.admin && !it.private && (it.type === 'movie' || it.type === 'show') ? `<p class="muted" style="margin:0;font-size:14px">Wrong poster or details? Rename the ${it.type === 'show' ? 'show\u2019s folder' : 'file or its folder'} to the exact title and year, e.g. <code>${esc(it.type === 'show' ? 'Northbound (2023)' : 'The Long Harbour (2024)')}</code>, and it updates on the next scan. <button class="btn small" id="refreshinfo" style="margin-left:6px">Refresh info</button>${S.server.translateOn && it.type === 'movie' ? ' <button class="btn small" id="trbtn">Foreign-language subtitles</button>' : ''}</p>` : ''}
+      ${S.me.admin && S.profiles.length > 1 ? `<p class="muted" style="margin:0;font-size:14px">Not for everyone? <button class="btn small" id="hidefor">${I.lock(15)}Hide from profiles…</button></p>` : ''}
       ${it.similar?.length ? `<section class="rowsec"><div class="rowhead"><h2 style="font-size:22px">More like this</h2></div><div class="scroller">${it.similar.map((s) => posterCard(s)).join('')}</div></section>` : ''}
     </div>
     ${fileItem ? `<aside class="panel stack"><h2 style="font-size:18px">File info</h2><dl class="info">
@@ -457,6 +497,15 @@ on(/^\/title\/(\w+)$/, async (m, q) => {
       const r = await post('/api/translate/' + it.id);
       toast(r.status === 'running' ? 'Working on it now…' : `Added to the list${r.ahead ? ` (${r.ahead} ahead)` : ''}. Turn the subtitles on from the player once it’s done.`);
     } catch (e) { toast(e.message); }
+  });
+  $('#hidefor')?.addEventListener('click', async () => {
+    const d = await api('/api/block/' + it.id);
+    const picked = await dialog(`<h2>Hide “${esc(it.title)}” from…</h2><p class="muted" style="margin:0">They won’t see it anywhere: not on the home page, in search or in suggestions. You can change this any time here.</p>
+      <form id="hf" class="stack" style="gap:6px">${d.profiles.map((p) => `<label class="lrow" style="cursor:pointer"><input type="checkbox" name="p" value="${p.id}" ${p.hidden ? 'checked' : ''} style="width:20px;height:20px"><span class="grow">${esc(p.name)}${p.kids ? ' <span class="muted">(Kids)</span>' : ''}</span></label>`).join('')}
+      <div class="row-h" style="justify-content:flex-end"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary" type="submit">Save</button></div></form>`, (box, close) => { $('#hf', box).onsubmit = (e) => { e.preventDefault(); close([...$$('input[name=p]:checked', box)].map((x) => x.value)); }; });
+    if (!Array.isArray(picked)) return;
+    await api('/api/block/' + it.id, { method: 'PUT', body: { profiles: picked } });
+    toast(picked.length ? `Hidden from ${picked.length} profile${picked.length > 1 ? 's' : ''}` : 'Visible to everyone again');
   });
   $('#refreshinfo')?.addEventListener('click', async () => { await post('/api/refresh/' + it.id); toast('Looking it up again…'); setTimeout(route, 4000); });
   bindFolder(it.folder);
@@ -620,10 +669,11 @@ function mountPlayer(it, startT, from) {
       <div class="upnext" id="upnext" hidden></div>
       <div class="popover" id="pop" hidden></div>
       <div class="pbot">
-        ${it.live ? '' : `<div class="seek"><input type="range" id="seek" min="0" max="1" step="1" value="0" aria-label="Seek"><span id="ptime">0:00</span></div>`}
+        ${it.live ? '' : `<div class="seek"><div class="tp" id="tp" hidden aria-hidden="true"><img alt=""><span></span></div><input type="range" id="seek" min="0" max="1" step="1" value="0" aria-label="Seek"><span id="ptime">0:00</span></div>`}
         <div class="pctrl">
           <button class="pib" id="pplay" aria-label="Play">${I.play(24)}</button>
           ${it.live ? '' : `<button class="pib" id="prew" aria-label="Back 10 seconds">${I.rew(26)}</button><button class="pib" id="pfwd" aria-label="Forward 10 seconds">${I.fwd(26)}</button>`}
+          <button class="pib only-touch" id="plock" aria-label="Lock screen" title="Lock the screen (stops accidental taps)">${I.lock(24)}</button>
           <span class="pvol"><button class="pib" id="pmute" aria-label="Mute">${I.vol(26)}</button><input type="range" id="pvolr" min="0" max="200" step="5" value="100" aria-label="Volume" title="Volume (↑ ↓ keys). Past 100% boosts quiet videos."><span class="pvoll hide-phone" id="pvoll">100%</span></span>
           <span class="spacer"></span>
           ${it.live ? '' : `<button class="ppill hide-phone" id="pmoment">${I.mark(18)}Save moment</button><button class="ppill" id="prepeat" aria-label="Repeat: off" title="Repeat: off › once › always">${I.repeat(18)}<span>Repeat</span></button><button class="ppill" id="pspeed" aria-label="Playback speed">1×</button>`}
@@ -812,10 +862,11 @@ function mountPlayer(it, startT, from) {
     report(false);
     const intro = it.intro; const sk = $('#skip');
     if (sk) sk.hidden = !(intro && intro.introEnd > intro.introStart && t >= intro.introStart && t < intro.introEnd - 1);
-    if (it.nextEpisode && d && d - t < 25 && !P.upnextShown && P.repeat === 'off') showUpNext();
+    if (it.nextEpisode && d && d - t < 25 && !P.upnextShown && P.repeat === 'off' && P.sleep !== 'ep') showUpNext();
   });
   v.addEventListener('ended', () => {
     P.ended = true; report(true);
+    if (P.sleep === 'ep') { sleepNow(); return; }
     if (P.repeat !== 'off') {
       if (P.repeat === 'once') setRepeat('off');
       toast(P.repeat === 'loop' ? 'Playing again (repeat always)' : 'Playing one more time');
@@ -883,6 +934,56 @@ function mountPlayer(it, startT, from) {
   $('#pcast') && ($('#pcast').onclick = () => { if (v.remote) v.remote.prompt().catch((e) => toast(e.name === 'NotSupportedError' ? 'No cast devices found on your network' : 'Casting was cancelled')); else v.webkitShowPlaybackTargetPicker(); });
   $('#pmoment') && ($('#pmoment').onclick = async () => { await post('/api/moments', { id: it.id, t: now() }); toast(`Saved moment at ${fmtT(now())}`); });
   if (seek) { seek.oninput = () => { $('#ptime').textContent = fmtT(+seek.value); }; seek.onchange = () => seekTo(+seek.value); }
+  // ----- preview pictures above the time bar while you point at it or drag it
+  const tp = $('#tp');
+  if (seek && tp && !it.live && S.server.hasFfmpeg) {
+    const img = $('img', tp), lab = $('span', tp); let want = -1, tpT;
+    const showAt = (sec, frac) => {
+      const d = +seek.max || dur(); if (!d) return;
+      tp.hidden = false; lab.textContent = fmtT(sec);
+      const w = seek.getBoundingClientRect().width; tp.style.left = Math.max(70, Math.min(w - 70, frac * w)) + 'px';
+      const b = Math.round(sec / 10) * 10; if (b === want) return; want = b;
+      clearTimeout(tpT); tpT = setTimeout(function load(tries = 0) {
+        const u = `/img/${it.id}/at?t=${b}`, im = new Image();
+        im.onload = () => { if (want === b) { img.src = u; img.hidden = false; } };
+        im.onerror = () => { if (want === b && tries < 3) setTimeout(() => load(tries + 1), 400); };
+        im.src = u;
+      }, 90);
+    };
+    seek.addEventListener('pointermove', (e) => { if (e.pointerType !== 'mouse') return; const r = seek.getBoundingClientRect(), f = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)); showAt(f * (+seek.max || 0), f); });
+    seek.addEventListener('input', () => { const f = +seek.value / (+seek.max || 1); showAt(+seek.value, f); });
+    const hide = () => { tp.hidden = true; want = -1; };
+    seek.addEventListener('pointerleave', hide); seek.addEventListener('change', hide); seek.addEventListener('pointerup', () => setTimeout(hide, 150));
+  }
+  // ----- phones: double-tap the left or right side to go back or forward 10 seconds
+  let lastTap = { t: 0, side: '' }, tapT;
+  const ripple = (side, txt) => { const r = document.createElement('div'); r.className = 'tapripple ' + side; r.textContent = txt; pl.append(r); setTimeout(() => r.remove(), 650); };
+  v.addEventListener('pointerup', (e) => {
+    if (e.pointerType !== 'touch' || pl.classList.contains('locked')) return;
+    const w = v.getBoundingClientRect(), x = (e.clientX - w.left) / w.width, side = x < 0.35 ? 'left' : x > 0.65 ? 'right' : 'mid', nowT = Date.now();
+    if (side !== 'mid' && !it.live && lastTap.side === side && nowT - lastTap.t < 320) {
+      clearTimeout(tapT); lastTap = { t: 0, side: '' };
+      seekTo(now() + (side === 'left' ? -10 : 10)); ripple(side, side === 'left' ? '« 10 s' : '10 s »'); return;
+    }
+    lastTap = { t: nowT, side };
+    clearTimeout(tapT); tapT = setTimeout(() => onTap('touch'), side === 'mid' || it.live ? 0 : 300);
+  });
+  // ----- phones: lock the screen so pockets and little hands can't pause or skip
+  const lockBtn = $('#plock');
+  if (lockBtn) lockBtn.onclick = () => {
+    pl.classList.add('locked'); pop.hidden = true;
+    const sh = document.createElement('div'); sh.className = 'lockshield';
+    sh.innerHTML = `<button class="lockbtn" aria-label="Screen locked. Tap twice to unlock">${I.lock(22)}<span>Screen locked</span></button>`;
+    pl.append(sh); let armed = 0, fadeT;
+    const showBtn = () => { sh.classList.add('show'); clearTimeout(fadeT); fadeT = setTimeout(() => { sh.classList.remove('show'); armed = 0; $('span', sh).textContent = 'Screen locked'; }, 2500); };
+    sh.addEventListener('pointerup', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      if (!e.target.closest('.lockbtn')) return showBtn();
+      if (armed) { sh.remove(); pl.classList.remove('locked'); poke(); return; }
+      armed = 1; $('span', sh).textContent = 'Tap again to unlock'; showBtn();
+    });
+    showBtn();
+  };
   const pop = $('#pop');
   const togglePop = (html, bind) => { if (!pop.hidden && pop.dataset.k === html.slice(0, 40)) { pop.hidden = true; return; } pop.innerHTML = html; pop.dataset.k = html.slice(0, 40); pop.hidden = false; bind?.(pop); $('button', pop)?.focus(); };
   $('#pspeed') && ($('#pspeed').onclick = () => togglePop(`<div class="colm"><b>SPEED</b>${[0.5, 0.75, 1, 1.25, 1.5, 2].map((s) => `<button class="opt ${s === P.speed ? 'on' : ''}" data-s="${s}">${s}×</button>`).join('')}</div>`, (p) => $$('[data-s]', p).forEach((b) => b.onclick = () => { P.speed = +b.dataset.s; v.playbackRate = P.speed; $('#pspeed').textContent = P.speed + '×'; pop.hidden = true; })));
@@ -891,7 +992,27 @@ function mountPlayer(it, startT, from) {
     $$('[data-a]', p).forEach((b) => b.onclick = () => { const a = +b.dataset.a; if (a === P.audio) return; if (!S.server.hasFfmpeg) return toast('Switching audio needs ffmpeg on the server'); P.audio = a; if (P.mode === 'direct') P.mode = 'remux'; if (a === 0 && plan.mode === 'direct') P.mode = 'direct'; load(now()); pop.hidden = true; });
     $$('[data-sub]', p).forEach((b) => b.onclick = () => { setSub(b.dataset.sub || null); pop.hidden = true; });
   }));
-  $('#pmore') && ($('#pmore').onclick = () => togglePop(`<div class="colm"><b>INTRO</b>${S.me.kids ? '<span class="muted">Ask a grown-up to set intro marks.</span>' : `<button class="opt" data-m="start">Intro starts here (${fmtT(now())})</button><button class="opt" data-m="end">Intro ends here (${fmtT(now())})</button>${it.intro ? '<button class="opt" data-m="clear">Clear intro marks</button>' : ''}<span class="muted" style="font-size:13px;max-width:240px">${it.type === 'episode' && !it.private ? 'Applies to every episode of this show.' : it.private ? 'Applies to every video in this folder.' : 'Applies to this video.'}</span>`}</div>
+  // ----- sleep timer
+  const sleepMenu = () => `<div class="colm"><b>SLEEP TIMER</b>${[['off', 'Off'], ['15', '15 minutes'], ['30', '30 minutes'], ['45', '45 minutes'], ['60', '1 hour'], ...(it.nextEpisode || it.type === 'episode' ? [['ep', 'End of this episode']] : [['ep', 'End of this video']])].map(([k, l]) => `<button class="opt ${(P.sleep || 'off') === k ? 'on' : ''}" data-sleep="${k}">${l}</button>`).join('')}${P.sleepAt ? `<span class="muted" style="font-size:13px">Stops at ${new Date(P.sleepAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span>` : ''}</div>`;
+  const sleepNow = () => {
+    v.pause(); P.sleep = null; P.sleepAt = 0; clearInterval(P.sleepT);
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    const box = document.createElement('div'); box.className = 'resumebox';
+    box.innerHTML = `<span style="color:var(--accent)">${I.moon(36)}</span><b style="font-size:22px">Sleep timer: paused</b><span class="soft">Still watching?</span><div class="row-h" style="gap:10px;justify-content:center"><button class="btn primary" data-k="1">${I.play()}Keep watching</button><button class="btn" data-k="0">Exit</button></div>`;
+    pl.append(box); $('[data-k="1"]', box).focus();
+    box.onclick = (e) => { const b = e.target.closest('[data-k]'); if (!b) return; box.remove(); if (b.dataset.k === '1') v.play().catch(() => {}); else exit(); };
+  };
+  const setSleep = (k) => {
+    clearInterval(P.sleepT); P.sleep = k === 'off' ? null : k; P.sleepAt = 0;
+    if (k === 'off') { toast('Sleep timer off'); return; }
+    if (k === 'ep') { toast(`Stopping at the end of this ${it.type === 'episode' && !it.private ? 'episode' : 'video'}`); return; }
+    P.sleepAt = Date.now() + (+k) * 60000;
+    P.sleepT = setInterval(() => { if (Date.now() >= P.sleepAt) sleepNow(); }, 5000);
+    toast(`Sleep timer: ${k} minutes`);
+  };
+  cleanups.push(() => clearInterval(P.sleepT));
+  pop.addEventListener('click', (e) => { const b = e.target.closest('[data-sleep]'); if (b) { setSleep(b.dataset.sleep); pop.hidden = true; } });
+  $('#pmore') && ($('#pmore').onclick = () => togglePop(sleepMenu() + `<div class="colm"><b>INTRO</b>${S.me.kids ? '<span class="muted">Ask a grown-up to set intro marks.</span>' : `<button class="opt" data-m="start">Intro starts here (${fmtT(now())})</button><button class="opt" data-m="end">Intro ends here (${fmtT(now())})</button>${it.intro ? '<button class="opt" data-m="clear">Clear intro marks</button>' : ''}<span class="muted" style="font-size:13px;max-width:240px">${it.type === 'episode' && !it.private ? 'Applies to every episode of this show.' : it.private ? 'Applies to every video in this folder.' : 'Applies to this video.'}</span>`}</div>
     <div class="colm"><b>PLAYBACK</b><span class="muted" style="font-size:13px">${esc(modeText())}</span>${it.video ? `<span class="muted" style="font-size:13px">${esc(vidLabel(it.video) + ' ' + (it.video.codec || '').toUpperCase())}</span>` : ''}<a class="opt" href="/stream/${it.id}?dl=1" download>Download file</a></div>`, (p) => {
     $$('[data-m]', p).forEach((b) => b.onclick = async () => {
       const cur = it.intro || { introStart: 0, introEnd: 0 }; const k = b.dataset.m;
@@ -903,7 +1024,8 @@ function mountPlayer(it, startT, from) {
   let idleT; const poke = () => { pl.classList.remove('idle'); clearTimeout(idleT); idleT = setTimeout(() => { if (!v.paused && pop.hidden) pl.classList.add('idle'); }, 3000); };
   pl.addEventListener('mousemove', poke); pl.addEventListener('touchstart', poke, { passive: true });
   const onTap = (type) => { if (type === 'touch') { if (pl.classList.contains('idle') || v.paused) poke(); else { clearTimeout(idleT); pl.classList.add('idle'); } } else { if (pl.classList.contains('idle')) return poke(); v.paused ? v.play() : v.pause(); poke(); } };
-  v.addEventListener('click', () => onTap('mouse'));
+  let lastPtr = 'mouse'; v.addEventListener('pointerdown', (e) => { lastPtr = e.pointerType; });
+  v.addEventListener('click', () => { if (lastPtr !== 'touch') onTap('mouse'); });
   const keys = (e) => {
     if (e.target.closest('.dialog')) return;
     poke();
@@ -1085,8 +1207,10 @@ on(/^\/my$/, async () => {
       </section></div>
     <section class="stack" style="gap:0"><h2 style="font-size:22px;margin-bottom:8px">Watched recently — rate to tune your picks</h2>
       ${d.history.length ? d.history.map((i) => `<div class="lrow"><span class="grow"><a href="/title/${i.showId || i.id}" style="font-weight:500">${esc(i.type === 'episode' ? epName(i) : i.title)}</a><span class="muted" style="font-size:13px">Finished ${ago(i.watchedAt)}</span></span>
+        <button class="iconbtn" data-hist="${i.showId || i.id}" aria-label="Remove ${esc(i.type === 'episode' ? i.showTitle : i.title)} from your viewing history" title="Remove from history">${I.trash(16)}</button>
         <div class="rate" role="group" aria-label="Rate">${[[-1, I.thumbDown(18), 'Not for me'], [1, I.thumbUp(18), 'I like this'], [2, I.heart(18), 'Love this']].map(([r, ic, l]) => `<button class="iconbtn" data-hrate="${r}" data-id="${i.showId || i.id}" aria-label="${l}" title="${l}">${ic}</button>`).join('')}</div></div>`).join('') : `<p class="muted">Nothing finished yet.</p>`}
     </section></div>`, '/my', 'My Lumenflix');
+  $$('[data-hist]').forEach((b) => b.onclick = async () => { if (!confirm('Remove this from your viewing history? It also leaves Continue watching.')) return; await api('/api/history/' + b.dataset.hist, { method: 'DELETE' }); $$(`[data-hist="${b.dataset.hist}"]`).forEach((x) => x.closest('.lrow').remove()); toast('Removed from your history'); });
   $$('[data-unremind]').forEach((b) => b.onclick = async () => { await post('/api/remind/' + b.dataset.unremind); b.closest('.lrow').remove(); });
   $$('[data-delm]').forEach((b) => b.onclick = async () => { await api('/api/moments/' + b.dataset.delm, { method: 'DELETE' }); b.closest('.stack').remove(); });
   $$('[data-hrate]').forEach((b) => b.onclick = async () => { const r = await post('/api/rate/' + b.dataset.id, { r: +b.dataset.hrate }); $$(`[data-hrate][data-id="${b.dataset.id}"]`).forEach((x) => x.style.cssText = +x.dataset.hrate === r.myRating ? 'background:var(--accent);color:var(--on-accent);border-color:var(--accent)' : ''); toast(r.myRating ? 'Thanks, noted' : 'Rating removed'); });
@@ -1209,6 +1333,11 @@ on(/^\/settings$/, async () => {
       ${sw('autoplayNext', S.prefs.autoplayNext !== false, 'Play next episode automatically', 'Shows a 10-second countdown first.')}
       ${sw('forcedSubs', S.prefs.forcedSubs !== false, 'Subtitles for foreign-language parts', 'When an English movie has a scene in another language, show English subtitles for just those lines.')}
       <div class="lrow"><label class="field grow">Subtitle size<select id="subsize" class="input"><option value="1em">Normal</option><option value="1.3em">Large</option><option value="1.6em">Extra large</option></select></label></div>
+      <div class="lrow" style="flex-wrap:wrap;gap:12px"><label class="field" style="flex:1 1 150px">Subtitle colour<select id="subcolor" class="input"><option value="white">White</option><option value="yellow">Yellow</option><option value="cyan">Cyan</option><option value="green">Green</option></select></label>
+        <label class="field" style="flex:1 1 150px">Background<select id="subbg" class="input"><option value="box">See-through box</option><option value="solid">Solid box</option><option value="none">None (outlined text)</option></select></label>
+        <label class="field" style="flex:1 1 150px">Font<select id="subfont" class="input"><option value="sans">Standard</option><option value="serif">Serif</option><option value="mono">Typewriter</option><option value="casual">Casual</option></select></label></div>
+      <div class="lrow" style="justify-content:center;background:#222 linear-gradient(135deg,#3a4a5a,#1a1a1a);border-radius:10px;min-height:90px"><span id="subprev">This is how subtitles will look.</span></div>
+      <label class="lrow" style="cursor:pointer"><span class="grow"><b style="font-weight:500">Play previews on the home page</b><span class="muted" style="font-size:13px">A short, muted clip plays in the top banner on computers.</span></span><input type="checkbox" id="previews" style="width:22px;height:22px"></label>
     </section>
     ${admin ? `<section class="panel stack" style="gap:0" id="trsec"><h2 style="font-size:22px">Foreign-language subtitles</h2>
       <p class="muted" style="margin:4px 0 8px;font-size:14px">Your NAS listens to English movies and shows, finds the parts spoken in another language, and writes English subtitles for just those lines. It all happens on the NAS: nothing is sent anywhere. It works slowly in the background at the lowest priority, and waits while the NAS is converting video for someone. Movies that already come with these subtitles are skipped.</p>
@@ -1286,6 +1415,9 @@ on(/^\/settings$/, async () => {
   $('#trModel')?.addEventListener('change', async (e) => { try { await api('/api/translate', { method: 'PUT', body: { model: e.target.value } }); toast('Saved'); trRefresh(); } catch (er) { toast(er.message); } });
   $('#trAll')?.addEventListener('click', async () => { try { const r = await post('/api/translate-all'); toast(r.added ? `Added ${r.added} to the list` : 'Nothing new to check'); trRefresh(); } catch (e) { toast(e.message); } });
   $('#subsize').onchange = (e) => { store.set('subsize', e.target.value); document.documentElement.style.setProperty('--subsize', e.target.value); };
+  const sst = store.get('substyle', {}); ['color', 'bg', 'font'].forEach((k) => { const el = $('#sub' + k); if (!el) return; el.value = sst[k] || el.options[0].value; el.onchange = () => { const cur = store.get('substyle', {}); cur[k] = el.value; store.set('substyle', cur); applySubStyle(); $('#subprev').style.cssText = subPrevCss(); }; });
+  if ($('#subprev')) $('#subprev').style.cssText = subPrevCss();
+  $('#previews') && ($('#previews').checked = store.get('previews', true) !== false, $('#previews').onchange = (e) => { store.set('previews', e.target.checked); toast(e.target.checked ? 'Previews on' : 'Previews off'); });
   $$('[data-sw]').forEach((b) => b.onclick = async () => {
     const k = b.dataset.sw; const val = b.getAttribute('aria-checked') !== 'true';
     if (k === 'lite') { S.lite = val; store.set('lite', val); document.documentElement.classList.toggle('lite', val); }

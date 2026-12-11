@@ -21,7 +21,11 @@ const langName = (c) => LANG[String(c || 'und').toLowerCase()] || (c ? c[0].toUp
 
 class Catalog {
   constructor(lib, store) { this.lib = lib; this.store = store; }
-  canSee(item, profile) { return maturity(item) <= (profile?.maturity ?? 18); }
+  canSee(item, profile) {
+    if (maturity(item) > (profile?.maturity ?? 18)) return false;
+    const blocked = profile?.blocked;   // titles an admin hid from this profile
+    return !(blocked?.length && (blocked.includes(item.id) || (item.showId && blocked.includes(item.showId))));
+  }
   episodesOf(show) { return show.episodeIds.map((e) => this.lib.get(e)).filter(Boolean); }
   // Top-level things you browse: movies, shows, home videos
   titles(profile) { return this.lib.all().filter((i) => i.type !== 'episode' && this.canSee(i, profile)); }
