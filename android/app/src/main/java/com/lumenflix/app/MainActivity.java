@@ -81,6 +81,24 @@ public class MainActivity extends Activity {
     private TextView relayBar;
     private String relayPageInfo = "";
     private boolean relayError;
+    private String appUA = "";
+
+    /** UGREEN's own sign-in page only accepts computers: look like desktop Chrome there (and allow pinch-zoom), phone mode again afterwards. */
+    private void desktopMode(boolean on) {
+        if (web == null) return;
+        WebSettings s = web.getSettings();
+        if (on) {
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("Chrome/([0-9.]+)").matcher(appUA);
+            String ver = m.find() ? m.group(1) : "131.0.0.0";
+            s.setUserAgentString("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + ver + " Safari/537.36");
+            s.setUseWideViewPort(true); s.setLoadWithOverviewMode(true);
+            s.setSupportZoom(true); s.setBuiltInZoomControls(true); s.setDisplayZoomControls(false);
+        } else {
+            if (!appUA.isEmpty()) s.setUserAgentString(appUA);
+            s.setUseWideViewPort(false); s.setLoadWithOverviewMode(false);
+            s.setSupportZoom(false); s.setBuiltInZoomControls(false);
+        }
+    }
     private final List<String> relayLog = new ArrayList<>();   // what the link did, shown when it won't let us in
 
     private void relayEvent(String e) {
@@ -512,7 +530,7 @@ public class MainActivity extends Activity {
         }
         pollRelay(watching);
         Button cancel = button("Cancel", false);
-        cancel.setOnClickListener(v -> { relayHost = null; relayDone = null; web.loadUrl("about:blank"); if (cfg.paired()) offlineScreen("Sign-in was cancelled."); else manualScreen(null); });
+        cancel.setOnClickListener(v -> { relayHost = null; relayDone = null; web.loadUrl("about:blank"); desktopMode(false); if (cfg.paired()) offlineScreen("Sign-in was cancelled."); else manualScreen(null); });
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-1, dp(48)); clp.setMargins(dp(16), dp(6), dp(16), dp(10));
         col.addView(cancel, clp);
         root.addView(col, new FrameLayout.LayoutParams(-1, -1));
@@ -527,6 +545,7 @@ public class MainActivity extends Activity {
     private void openPortal(String portal) {
         relayError = true;   // no "still waiting" warning while you type your UGREEN sign-in
         relayEvent("UGREEN sign-in " + Uri.parse(portal).getHost());
+        desktopMode(true);
         relayInfo("Sign in with your UGREEN account (the one you use in the UGREEN app), and tick “Stay signed in”. Lumenflix then opens by itself and asks for your Lumenflix password.");
         web.loadUrl(portal);
     }
@@ -554,6 +573,7 @@ public class MainActivity extends Activity {
         Runnable d = relayDone; relayHost = null; relayDone = null; relayBar = null;
         if (web.getParent() != null) ((ViewGroup) web.getParent()).removeView(web);
         web.loadUrl("about:blank");
+        desktopMode(false);
         if (d != null) d.run();
     }
 
@@ -589,6 +609,7 @@ public class MainActivity extends Activity {
         cm.setCookie(url, "lf_dev=" + cfg.token() + "; Path=/; Max-Age=315360000; HttpOnly; SameSite=Lax" + (secure ? "; Secure" : ""));
         cm.flush();
         if (web == null) web = makeWebView();
+        desktopMode(false);
         web.setBackgroundColor(BG);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
         base = url;
@@ -616,6 +637,7 @@ public class MainActivity extends Activity {
         s.setDisplayZoomControls(false);
         s.setSafeBrowsingEnabled(true);
         s.setUserAgentString(s.getUserAgentString() + " LumenflixApp/" + BuildConfig.VERSION_NAME);
+        appUA = s.getUserAgentString();
         CookieManager.getInstance().setAcceptThirdPartyCookies(w, false);
         // After the app is updated, drop saved page files so the newest Lumenflix screens (like photo zoom) load.
         android.content.SharedPreferences sp = getSharedPreferences("lumenflix_app", MODE_PRIVATE);
