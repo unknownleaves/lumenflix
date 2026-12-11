@@ -763,7 +763,6 @@ function mountPlayer(it, startT) {
     }
   }, 2000));
   const precheck = (t) => {
-    if (nativeOK && it.container === 'mkv') return playInApp(t);   // the app's own player handles MKV properly (jumps stay in sync)
     if (!it.live && P.mode !== 'convert' && !browserCanPlayVideo()) {
     if (nativeOK) return playInApp(t);
     tried.add('direct'); tried.add('remux');
