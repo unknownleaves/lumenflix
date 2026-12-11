@@ -132,6 +132,13 @@ public class MainActivity extends Activity {
     }
 
     // ---------------------------------------------------------------- opened from the UGREEN app (Docker › Quick access)
+    /** app-8443-touchspace.us14.ugdocker.link → https://touchspace.us14.ug.link/ (the NAS's own UGREEN sign-in). */
+    static String ugreenPortal(String host) {
+        if (host == null) return null;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("^app-\\d+-([a-z0-9-]+\\.[a-z0-9-]+)\\.ugdocker\\.link$").matcher(host.toLowerCase(java.util.Locale.US));
+        return m.matches() ? "https://" + m.group(1) + ".ug.link/" : null;
+    }
+
     static boolean isUgreenLink(Uri u) {
         return u != null && "https".equals(u.getScheme()) && u.getHost() != null && u.getHost().toLowerCase(java.util.Locale.US).endsWith(".ugdocker.link");
     }
@@ -486,10 +493,24 @@ public class MainActivity extends Activity {
         TextView bar = body("Opening " + relayHost + "… If your link’s service asks you to sign in, do it here; the app carries on by itself.");
         relayBar = bar;
         final String watching = relayHost;
-        ui.postDelayed(() -> { if (watching.equals(relayHost) && relayBar != null && !relayError) relayStatus("Still waiting (" + (web != null && web.getUrl() != null ? Uri.parse(web.getUrl()).getHost() : "nothing loaded") + ", " + (web != null ? web.getProgress() : 0) + "%): " + watching + " isn’t letting this phone in. Page: " + relayPageInfo + ". Steps: " + String.join(" → ", relayLog) + ". UGREEN links only work when opened from the UGREEN app: open Docker › Lumenflix › Quick access there (after allowing Lumenflix to open UGREEN links)."); }, 20000);
+        ui.postDelayed(() -> { if (watching.equals(relayHost) && relayBar != null && !relayError) relayStatus("Still waiting (" + (web != null && web.getUrl() != null ? Uri.parse(web.getUrl()).getHost() : "nothing loaded") + ", " + (web != null ? web.getProgress() : 0) + "%): " + watching + " isn’t letting this phone in. Page: " + relayPageInfo + ". Steps: " + String.join(" → ", relayLog) + ". Tap “Sign in to UGREEN first” and sign in with your UGREEN account."); }, 20000);
         bar.setTextSize(13); bar.setPadding(dp(16), dp(10), dp(16), dp(10));
         col.addView(bar, new LinearLayout.LayoutParams(-1, -2));
         col.addView(web, new LinearLayout.LayoutParams(-1, 0, 1f));
+        final String portal = ugreenPortal(relayHost);
+        if (portal != null) {
+            Button ug = button("Sign in to UGREEN first", true);
+            ug.setOnClickListener(v -> openPortal(portal));
+            LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(-1, dp(48)); ulp.setMargins(dp(16), dp(6), dp(16), 0);
+            col.addView(ug, ulp);
+            // A UGREEN link that shows nothing usually means "sign in to UGREEN first": go there by itself after a few seconds.
+            ui.postDelayed(() -> {
+                if (!watching.equals(relayHost) || web == null) return;
+                String cur = web.getUrl();
+                if (cur == null || "about:blank".equals(cur) || relayPageInfo.contains("| 0 scripts")) openPortal(portal);
+            }, 7000);
+        }
+        pollRelay(watching);
         Button cancel = button("Cancel", false);
         cancel.setOnClickListener(v -> { relayHost = null; relayDone = null; web.loadUrl("about:blank"); if (cfg.paired()) offlineScreen("Sign-in was cancelled."); else manualScreen(null); });
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-1, dp(48)); clp.setMargins(dp(16), dp(6), dp(16), dp(10));
@@ -501,6 +522,39 @@ public class MainActivity extends Activity {
         relayLog.clear();
         relayEvent("open " + brief(Uri.parse(firstPage)));
         web.loadUrl(firstPage);
+    }
+
+    private void openPortal(String portal) {
+        relayError = true;   // no "still waiting" warning while you type your UGREEN sign-in
+        relayEvent("UGREEN sign-in " + Uri.parse(portal).getHost());
+        relayInfo("Sign in with your UGREEN account (the one you use in the UGREEN app), and tick “Stay signed in”. Lumenflix then opens by itself and asks for your Lumenflix password.");
+        web.loadUrl(portal);
+    }
+
+    /** Every few seconds, quietly check whether your UGREEN link now lets the app through to Lumenflix. */
+    private void pollRelay(final String host) {
+        ui.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (relayHost == null || !relayHost.equals(host)) return;
+                bg.execute(() -> {
+                    boolean ok = false;
+                    try { Net.Resp r = call("GET", "https://" + host + "/api/hello", null, null, null, 8000); ok = r.code == 200 && "lumenflix".equals(r.json().optString("app")); } catch (Exception ignored) {}
+                    final boolean fok = ok;
+                    ui.post(() -> {
+                        if (relayHost == null || !relayHost.equals(host)) return;
+                        if (fok) relayPassed(); else ui.postDelayed(this, 4000);
+                    });
+                });
+            }
+        }, 4000);
+    }
+
+    private void relayPassed() {
+        if (relayHost == null) return;
+        Runnable d = relayDone; relayHost = null; relayDone = null; relayBar = null;
+        if (web.getParent() != null) ((ViewGroup) web.getParent()).removeView(web);
+        web.loadUrl("about:blank");
+        if (d != null) d.run();
     }
 
     private void relayInfo(String msg) {
@@ -523,13 +577,7 @@ public class MainActivity extends Activity {
             boolean ok = false;
             try { Net.Resp r = call("GET", "https://" + host + "/api/hello", null, null, null, 8000); ok = r.code == 200 && "lumenflix".equals(r.json().optString("app")); } catch (Exception ignored) {}
             if (!ok) return;
-            ui.post(() -> {
-                if (relayHost == null) return;
-                Runnable d = relayDone; relayHost = null; relayDone = null; relayBar = null;
-                if (web.getParent() != null) ((ViewGroup) web.getParent()).removeView(web);
-                web.loadUrl("about:blank");
-                if (d != null) d.run();
-            });
+            ui.post(this::relayPassed);
         });
     }
 
