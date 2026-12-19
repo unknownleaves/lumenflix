@@ -77,6 +77,9 @@ public class MainActivity extends Activity {
     private String relayHost = null;   // while signing in through a relay's own page (e.g. UGREEN's), its host
     private Runnable relayDone;
     private int relayTries;
+    private String relayFirst;      // the Lumenflix page to go back to once you're signed in to UGREEN
+    private int portalReturns;
+    private int portalWatch;        // only the newest watcher keeps running      // how many times we went back after a UGREEN sign-in (stops a loop)
     private String lastAddress = "";
     private TextView relayBar;
     private String relayPageInfo = "";
@@ -502,6 +505,8 @@ public class MainActivity extends Activity {
     private void relayLogin(String url, String firstPage, Runnable done) {
         relayHost = Net.hostOf(url);
         relayDone = done;
+        relayFirst = firstPage;
+        portalReturns = 0;
         if (web == null) web = makeWebView();
         base = "";
         if (web.getParent() != null) ((ViewGroup) web.getParent()).removeView(web);
@@ -528,6 +533,7 @@ public class MainActivity extends Activity {
                 if (cur == null || "about:blank".equals(cur) || relayPageInfo.contains("| 0 scripts")) openPortal(portal);
             }, 7000);
         }
+        if (portal != null) watchPortal(watching, Net.hostOf(portal));
         pollRelay(watching);
         Button cancel = button("Cancel", false);
         cancel.setOnClickListener(v -> { relayHost = null; relayDone = null; web.loadUrl("about:blank"); desktopMode(false); if (cfg.paired()) offlineScreen("Sign-in was cancelled."); else manualScreen(null); });
@@ -548,6 +554,48 @@ public class MainActivity extends Activity {
         desktopMode(true);
         relayInfo("Sign in with your UGREEN account (the one you use in the UGREEN app), and tick “Stay signed in”. Lumenflix then opens by itself and asks for your Lumenflix password.");
         web.loadUrl(portal);
+        watchPortal(relayHost, Net.hostOf(portal));
+    }
+
+    /**
+     * While UGREEN's own page is showing: as soon as you're signed in (its desktop shows and there's no password box),
+     * go back to your Lumenflix link. UGREEN then lets the app through, and you never stay on UGREEN's desktop.
+     * UGREEN's page changes without reloading after you sign in, so this looks every 1.5 seconds rather than waiting for a page load.
+     */
+    private void watchPortal(final String relay, final String portalHost) {
+        final int[] signedInSeen = {0};
+        final int gen = ++portalWatch;
+        ui.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (gen != portalWatch || relayHost == null || !relayHost.equals(relay) || web == null) return;
+                String cur = web.getUrl();
+                if (cur == null || !portalHost.equalsIgnoreCase(Net.hostOf(cur))) { ui.postDelayed(this, 1500); return; }
+                final Runnable self = this;
+                web.evaluateJavascript("(function(){try{var vis=function(e){var r=e.getBoundingClientRect();return r.width>0&&r.height>0&&getComputedStyle(e).visibility!=='hidden';};"
+                    + "var pw=[].slice.call(document.querySelectorAll('input[type=password]')).some(vis);"
+                    + "var n=document.querySelectorAll('body *').length;var t=(document.body?document.body.innerText:'').trim().length;"
+                    + "return (!pw&&document.readyState==='complete'&&n>60&&t>20)?'in':'out';}catch(e){return 'out';}})()", r -> {
+                    if (gen != portalWatch || relayHost == null || !relayHost.equals(relay)) return;
+                    signedInSeen[0] = r != null && r.contains("in") ? signedInSeen[0] + 1 : 0;
+                    if (signedInSeen[0] >= 2) backToLumenflix(relay); else ui.postDelayed(self, 1500);
+                });
+            }
+        }, 1500);
+    }
+
+    private void backToLumenflix(String relay) {
+        if (relayHost == null || !relayHost.equals(relay) || web == null) return;
+        if (++portalReturns > 3) {
+            relayStatus("You’re signed in to UGREEN, but " + relay + " still sends the app back to UGREEN’s page. Open UGREEN’s Docker app and check that the Lumenflix container’s remote link is switched on.");
+            return;
+        }
+        relayError = false;
+        relayEvent("signed in to UGREEN, back to " + brief(Uri.parse(relayFirst)));
+        relayInfo("Signed in to UGREEN. Opening Lumenflix…");
+        web.loadUrl(relayFirst);   // still as a PC, in case UGREEN wants one more look; normal again once Lumenflix answers
+        // If UGREEN asks again (for example a second step), keep watching and come back once more.
+        String portal = ugreenPortal(relay);
+        if (portal != null) watchPortal(relay, Net.hostOf(portal));
     }
 
     /** Every few seconds, quietly check whether your UGREEN link now lets the app through to Lumenflix. */
