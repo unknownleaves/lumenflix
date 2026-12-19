@@ -657,7 +657,8 @@ function viewPictures(list, i) {
   });
   document.addEventListener('keydown', key, true); addEventListener('resize', onResize); document.body.append(d); draw();
 }
-on(/^\/app\/play\/(\w+)$/, (m) => go('/title/' + m[1]));   // only seen if the Android app didn't take it
+on(/^\/app\/play\/(\w+)$/, (m) => go('/title/' + m[1]));
+on(/^\/app\/update$/, () => { toast('Updates are checked inside the Lumenflix Android app'); go('/settings', true); });   // only seen if the Android app didn't take it
 on(/^\/folder\/(\w+)$/, async (m) => {
   render(loading(), '');
   const f = await api('/api/folder/' + m[1]);
@@ -1442,7 +1443,7 @@ on(/^\/settings$/, async () => {
     const devs = S.me.admin ? await api('/api/devices').catch(() => []) : [];
     const adr = info.addresses;
     box.innerHTML = `<h2 style="font-size:22px">Lumenflix app for Android</h2>
-      ${inApp ? `<p style="margin:0">You're using the Lumenflix app. It finds your server at home and uses your remote link when you're out.</p><a class="btn" href="/app/signout" style="align-self:flex-start">Sign out of this app</a>` : `
+      ${inApp ? `<p style="margin:0">You're using the Lumenflix app. It finds your server at home and uses your remote link when you're out.</p><div class="row-h"><a class="btn primary" href="/app/update">Check for app updates</a><a class="btn" href="/app/signout">Sign out of this app</a></div><p class="muted" style="margin:0;font-size:13px">This app: version ${esc((navigator.userAgent.match(/LumenflixApp\/([\d.]+)/) || [])[1] || '?')}. It also checks by itself every few hours and asks before installing.</p>` : `
       <p class="muted" style="margin:0;line-height:1.5">The app connects by itself: at home it finds this server on your Wi-Fi, and away from home it uses your remote link. Nothing to type except your password the first time.</p>
       <div class="row-h"><a class="btn" href="${esc(info.download)}" target="_blank" rel="noopener noreferrer">${I.down(18)}Download the app (APK)</a>
       ${S.me.kids ? '' : '<button class="btn primary" id="appconnect">Connect the app on this phone</button>'}</div>

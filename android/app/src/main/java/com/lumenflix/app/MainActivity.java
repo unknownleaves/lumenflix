@@ -66,6 +66,7 @@ public class MainActivity extends Activity {
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService bg = Executors.newCachedThreadPool();
+    private Updater updater;
     private Config cfg;
     private FrameLayout root;
     private WebView web;
@@ -123,6 +124,8 @@ public class MainActivity extends Activity {
         super.onCreate(saved);
         cfg = new Config(this);
         webCall = new WebCall(this, ui);
+        updater = new Updater(this, ui, bg);
+        ui.postDelayed(() -> updater.checkQuietly(), 6000);   // looks for a newer app now and then; asks before installing
         try { Net.userAgent = WebSettings.getDefaultUserAgent(this) + " LumenflixApp/" + BuildConfig.VERSION_NAME; } catch (Exception ignored) {}
         root = new FrameLayout(this);
         root.setBackgroundColor(BG);
@@ -199,12 +202,13 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onPause() { super.onPause(); if (web != null) web.onPause(); CookieManager.getInstance().flush(); }
-    @Override protected void onResume() { super.onResume(); if (web != null) web.onResume(); }
+    @Override protected void onResume() { super.onResume(); if (web != null) web.onResume(); if (updater != null) updater.resumed(); }
 
     @Override protected void onDestroy() {
         if (netCb != null) try { ((ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE)).unregisterNetworkCallback(netCb); } catch (Exception ignored) {}
         if (web != null) web.destroy();
         webCall.destroy();
+        updater.destroy();
         bg.shutdownNow();
         super.onDestroy();
     }
@@ -305,6 +309,9 @@ public class MainActivity extends Activity {
         out.setOnClickListener(v -> new AlertDialog.Builder(this).setMessage("Sign this phone out of Lumenflix? You’ll need your password to sign in again.")
             .setPositiveButton("Sign out", (d, w) -> { forget(); findServer(); }).setNegativeButton("Cancel", null).show());
         box.addView(out);
+        Button upd = button("Check for app updates", false);
+        upd.setOnClickListener(v -> updater.check(true));
+        box.addView(upd);
         show(box);
     }
 
@@ -698,6 +705,7 @@ public class MainActivity extends Activity {
                 if (relayHost != null) { boolean block = !"https".equals(u.getScheme()); relayEvent((req.isRedirect() ? "redirect " : "go ") + brief(u) + (block ? " (blocked: not https)" : "")); return block; }   // relay sign-in pages: secure pages only
                 if (sameServer(u)) {
                     if ("/app/signout".equals(u.getPath())) { signOut(); return true; }
+                    if ("/app/update".equals(u.getPath())) { updater.check(true); return true; }
                     if (u.getPath() != null && u.getPath().startsWith("/app/play/")) { playNative(u); return true; }
                     return false;
                 }
