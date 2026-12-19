@@ -34,7 +34,10 @@ class Store {
       firstSeen: this.load('firstseen.json', {}), // relPath -> timestamp
       meta: this.load('meta.json', {}),           // online lookups, keyed by type|title|year
       formats: this.load('formats.json', {}),     // VR/3D format chosen for a video: itemId -> {projection, stereo, swap}
-      translations: this.load('translations.json', {}) // English subtitles made on the NAS for foreign-language parts: fileKey -> status
+      translations: this.load('translations.json', {}), // English subtitles made on the NAS for foreign-language parts: fileKey -> status
+      idents: this.load('idents.json', {}),       // real titles found for misnamed files: fileKey|mtime -> result
+      people: this.load('people.json', {}),       // published profile photos/pages by name (private sections, opt-in)
+      socials: this.load('socials.json', {})      // a model's profile on her folder: pages you added, note, photo
     };
     this.save('settings');
   }

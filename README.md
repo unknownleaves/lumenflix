@@ -174,6 +174,8 @@ Turn on *Look up published adult scenes and profile photos* and add a ThePornDB 
 
 A match gives the real title, studio, date, the names the studio credits and the studio's cover. Each folder name gets the published profile photo of exactly that name. Faces are never used to identify anyone. Only fingerprints, codes, on-screen text and folder names are sent, never pictures. Photos and covers are kept in memory only. Unpublished and home videos keep their names. Admins can fix a name or cast by hand (**Edit name & cast**).
 
+**Model profiles.** A Mystery folder named after a person gets a profile card: photo, name, a short note, and buttons for her pages (Instagram, X, OnlyFans, Fansly, TikTok or any https page). You add the pages yourself with **Edit profile**. Pages she published on her ThePornDB profile are offered as suggestions, but Lumenflix never searches social media by itself. In the Android app, a page opens inside Lumenflix in a built-in viewer, where you can sign in to your own Instagram or X. In a web browser it opens in a new tab, because Instagram and X don't allow being shown inside other sites. Pictures you keep in her folder show as her photo gallery.
+
 ## Foreign-language subtitles
 
 English movies with a scene in another language get English subtitles for just those lines, automatically:

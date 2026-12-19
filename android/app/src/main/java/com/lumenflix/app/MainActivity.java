@@ -706,6 +706,11 @@ public class MainActivity extends Activity {
                 if (sameServer(u)) {
                     if ("/app/signout".equals(u.getPath())) { signOut(); return true; }
                     if ("/app/update".equals(u.getPath())) { updater.check(true); return true; }
+                    if ("/app/social".equals(u.getPath())) {
+                        String t = u.getQueryParameter("u");
+                        if (t != null && t.startsWith("https://") && t.length() < 400) { Intent i = new Intent(MainActivity.this, SocialActivity.class); i.putExtra(SocialActivity.X_URL, t); startActivity(i); }
+                        return true;
+                    }
                     if (u.getPath() != null && u.getPath().startsWith("/app/play/")) { playNative(u); return true; }
                     return false;
                 }

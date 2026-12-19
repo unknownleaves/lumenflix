@@ -57,6 +57,12 @@ function personName(s) {
   const w = s.split(' '); if (w.length > 4) return null;
   return s;
 }
+// Which site a profile link is on (for its button). Any https page is allowed; these get their own names.
+const SITES = [['instagram.com', 'Instagram'], ['x.com', 'X'], ['twitter.com', 'X'], ['onlyfans.com', 'OnlyFans'], ['fansly.com', 'Fansly'], ['manyvids.com', 'ManyVids'], ['tiktok.com', 'TikTok'], ['reddit.com', 'Reddit'], ['youtube.com', 'YouTube'], ['linktr.ee', 'Linktree'], ['threads.net', 'Threads'], ['bsky.app', 'Bluesky'], ['facebook.com', 'Facebook'], ['snapchat.com', 'Snapchat'], ['pornhub.com', 'Pornhub'], ['twitch.tv', 'Twitch']];
+function socialKind(url) {
+  try { const u = new URL(url); if (u.protocol !== 'https:' || u.username || u.password) return null; const h = u.hostname.toLowerCase().replace(/^(www|m|mobile)\./, '');
+    const hit = SITES.find(([d]) => h === d || h.endsWith('.' + d)); return hit ? hit[1] : h; } catch { return null; }
+}
 // Lines of on-screen text that could be a title: mostly letters, 1-7 words, not credits boilerplate.
 const JUNK = /\b(presents?|production|productions|pictures|films?|studios?|starring|directed|produced|written|music|edited|casting|executive|copyright|rated|in association|a film by|subtitles?|www|http)\b/i;
 function titleCandidates(texts) {
@@ -309,6 +315,7 @@ class Identify {
     if (p && (!p.miss || Date.now() - p.at < RETRY_MISS)) return;
     if (!this.pq.includes(name)) this.pq.push(name);
   }
+  linksOf(name) { const p = this.adultOn ? this.store.get('people')[norm(name)] : null; return p && !p.miss ? p.links || [] : []; }
   photoOf(name) { const p = this.adultOn ? this.store.get('people')[norm(name)] : null; return p && !p.miss ? p.img : null; }
   async pumpPhotos() {
     if (this.pbusy || !this.adultOn) return;
@@ -322,7 +329,11 @@ class Identify {
           const hits = (Array.isArray(l) ? l : []).filter((p) => norm(p.name) === k || (p.aliases || p.extras?.aliases || []).some((a) => norm(typeof a === 'string' ? a : a?.name) === k));
           const p = hits.length === 1 ? hits[0] : hits.find((x) => norm(x.name) === k && hits.filter((y) => norm(y.name) === k).length === 1);
           const img = p && [p.image, p.face, p.thumbnail, p.posters?.[0]?.url].find((u) => typeof u === 'string' && /^https:\/\//.test(u));
-          people[k] = img ? { img, at: Date.now() } : { miss: true, at: Date.now() };
+          // Social pages the performer published on their ThePornDB profile: offered as suggestions, never added by themselves.
+          const links = [];
+          const collect = (v) => { if (typeof v === 'string' && /^https:\/\/[^\s]+$/.test(v)) links.push(v.slice(0, 300)); else if (v && typeof v === 'object') Object.values(v).forEach((x) => collect(typeof x === 'object' && x ? x.url || x.link || x : x)); };
+          if (p) { collect(p.links); collect(p.extras?.links); }
+          people[k] = img || links.length ? { img: img || null, links: [...new Set(links)].slice(0, 10), at: Date.now() } : { miss: true, at: Date.now() };
         } catch (e) { people[k] = { miss: true, err: true, at: Date.now() - RETRY_MISS + RETRY_ERR }; this.stats.lastError = `photo for ${name}: ${e.message}`; }
         this.store.save('people');
         await sleep(1200);
@@ -331,4 +342,4 @@ class Identify {
   }
 }
 
-module.exports = { Identify, osHash, titleCandidates, javCode, personName };
+module.exports = { Identify, osHash, titleCandidates, javCode, personName, socialKind };

@@ -404,3 +404,12 @@ body{background:radial-gradient(ellipse 90% 520px at 50% -120px,#1E0C12 0%,var(-
 .lite .eyebrow::before,.lite .player::after{animation:none}
 .lite .player::after{display:none}
 @media (prefers-reduced-motion:reduce){.hero.stage .copy::before,.eyebrow::before{animation:none}.player::after{display:none}.intermission,.intermission .curtain,.intermission .valance{transition:none}}
+
+/* a model's profile on her folder */
+.mprofile{display:flex;flex-wrap:wrap;gap:28px;align-items:center;padding:26px;border-radius:20px;border:1px solid #33202A;background:radial-gradient(ellipse 70% 140% at 0% 0%,#2A1016 0%,#16111A 60%)}
+.mface{width:132px;height:132px;flex:0 0 132px;border-radius:66px;position:relative;overflow:hidden;background:var(--c);color:var(--f);display:flex;align-items:center;justify-content:center;font-family:var(--display);font-size:40px;font-weight:700;box-shadow:0 0 0 3px var(--accent),0 10px 40px var(--glow)}
+.mface img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:50% 20%}
+.sociallink{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 18px;border-radius:22px;border:1px solid var(--line2);background:#1A1520;color:var(--text);font-weight:600;font-size:15px;cursor:pointer}
+.sociallink:hover,.sociallink:focus-visible{border-color:var(--accent);color:var(--accent)}
+.sociallink span{font-size:16px;width:18px;text-align:center}
+@media (max-width:700px){.mprofile{padding:20px;gap:18px}.mface{width:96px;height:96px;flex-basis:96px;font-size:30px}}

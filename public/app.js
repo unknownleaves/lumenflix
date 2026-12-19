@@ -543,9 +543,55 @@ on(/^\/title\/(\w+)$/, async (m, q) => {
 
 // ---------- private folders (Mystery-style sections) ----------
 const counts = (f) => [f.videoCount ? `${f.videoCount} video${f.videoCount === 1 ? '' : 's'}` : '', f.pictureCount ? `${f.pictureCount} picture${f.pictureCount === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ') || 'Empty';
+// A model's profile at the top of her folder: photo, name, note, and her own pages (opened inside the app, or a new tab).
+const SITE_ICON = { Instagram: '◎', X: '𝕏', OnlyFans: '◉', Fansly: '◈', TikTok: '♪', Reddit: '◍', YouTube: '▶', Linktree: '✳', Threads: '@', Bluesky: '☁', ManyVids: '▣' };
+function profileCard(f) {
+  const p = f.profile; if (!p) return '';
+  const [bg, fg] = pal(f.id);
+  const initials = esc(p.name.split(/\s+/).map((x) => x[0]).slice(0, 2).join(''));
+  const chips = p.links.map((l, i) => `<button class="sociallink" data-social="${i}"><span aria-hidden="true">${SITE_ICON[l.site] || '↗'}</span>${esc(l.site)}</button>`).join('');
+  return `<section class="mprofile" aria-label="${esc(p.name)}’s profile">
+    <div class="mface" style="--c:${bg};--f:${fg}"><span aria-hidden="true">${initials}</span>${imgTag(p.photo)}</div>
+    <div class="stack" style="gap:10px;flex:1 1 300px;min-width:0"><span class="eyebrow">Profile</span><h2 style="font-size:30px;font-weight:700">${esc(p.name)}</h2>
+      ${p.bio ? `<p class="soft" style="margin:0;max-width:640px;line-height:1.5;white-space:pre-line">${esc(p.bio)}</p>` : ''}
+      <div class="row-h">${chips || `<span class="muted" style="font-size:14px">${S.me.admin ? 'No pages added yet.' : ''}</span>`}${S.me.admin ? `<button class="btn small" data-editprofile>Edit profile</button>` : ''}</div>
+      ${S.me.admin && p.suggested?.length ? `<p class="muted" style="margin:0;font-size:13px">${p.suggested.length} page${p.suggested.length > 1 ? 's' : ''} published on ${esc(p.name)}’s ThePornDB profile can be added under Edit profile.</p>` : ''}
+    </div></section>`;
+}
+const inApp = () => /LumenflixApp/.test(navigator.userAgent);
+function openSocial(url) {
+  if (!/^https:\/\//.test(url)) return;
+  if (inApp()) location.href = '/app/social?u=' + encodeURIComponent(url);    // the Android app shows it in its own profile viewer
+  else window.open(url, '_blank', 'noopener,noreferrer');
+}
+async function editProfile(f) {
+  const p = f.profile || { name: f.name, bio: '', links: [], suggested: [] };
+  const pics = f.pictures || [];
+  const row = (u = '') => `<input class="input" data-plink value="${esc(u)}" placeholder="https://www.instagram.com/name" inputmode="url" autocomplete="off" aria-label="Profile page address">`;
+  const saved = await dialog(`<h2>${esc(p.name)}’s profile</h2>
+    <label class="field">Name<input class="input" id="pname" value="${esc(p.name)}" maxlength="60"></label>
+    <label class="field">About (optional)<textarea class="input" id="pbio" rows="3" maxlength="600">${esc(p.bio)}</textarea></label>
+    <div class="stack" style="gap:8px"><b style="font-weight:600">Her pages</b><span class="muted" style="font-size:13px">Paste full addresses: Instagram, X, OnlyFans, Fansly, TikTok or any https page.</span>
+      <div class="stack" id="plinks" style="gap:8px">${(p.links.length ? p.links.map((l) => row(l.url)) : [row()]).join('')}</div>
+      <button type="button" class="btn small" id="paddlink" style="align-self:flex-start">Add another page</button>
+      ${p.suggested?.length ? `<div class="stack" style="gap:6px"><span class="muted" style="font-size:13px">Published on her ThePornDB profile (check they’re right before adding):</span>${p.suggested.map((l) => `<button type="button" class="btn small" data-sugg="${esc(l.url)}" style="align-self:flex-start">+ ${esc(l.site)}: ${esc(l.url.replace(/^https:\/\/(www\.)?/, '').slice(0, 40))}</button>`).join('')}</div>` : ''}</div>
+    ${pics.length ? `<label class="field">Profile photo<select class="input" id="pphoto"><option value="">${p.photo && !p.photoId ? 'From ThePornDB' : 'None'}</option>${pics.map((x) => `<option value="${x.id}" ${p.photoId === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>` : ''}
+    <p class="muted" id="perr2" style="margin:0;min-height:18px;color:var(--live)"></p>
+    <div class="row-h" style="justify-content:flex-end"><button class="btn" data-close>Cancel</button><button class="btn primary" id="psave">Save</button></div>`, (box, close) => {
+    $('#paddlink', box).onclick = () => { $('#plinks', box).insertAdjacentHTML('beforeend', row()); $$('[data-plink]', box).pop().focus(); };
+    $$('[data-sugg]', box).forEach((b) => b.onclick = () => { const empty = $$('[data-plink]', box).find((i) => !i.value.trim()); if (empty) empty.value = b.dataset.sugg; else $('#plinks', box).insertAdjacentHTML('beforeend', row(b.dataset.sugg)); b.remove(); });
+    $('#psave', box).onclick = async () => {
+      try {
+        const r = await api(`/api/folder/${f.id}/profile`, { method: 'PUT', body: { name: $('#pname', box).value, bio: $('#pbio', box).value, links: $$('[data-plink]', box).map((i) => i.value.trim()).filter(Boolean), photo: $('#pphoto', box)?.value || null } });
+        close(r);
+      } catch (e) { $('#perr2', box).textContent = e.message; }
+    };
+  });
+  if (saved !== null && saved !== undefined) { toast('Profile saved'); route(); }
+}
 function folderBody(f) {
   const [bg, fg] = pal(f.showId);
-  return `${f.folders.length ? `<section class="stack"><h2 style="font-size:24px">Folders</h2><div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(240px,1fr))">${f.folders.map((c) => `<div class="tilewrap"><button class="favdot ${c.inList ? 'on' : ''}" data-fav="${c.id}" aria-pressed="${!!c.inList}" aria-label="${c.inList ? 'Remove from' : 'Add to'} Favorites: ${esc(c.name)}" title="Favorite">${c.inList ? I.starOn(18) : I.star(18)}</button><a class="wide" href="/folder/${c.id}" aria-label="Open folder ${esc(c.name)}">
+  return `${profileCard(f)}${f.folders.length ? `<section class="stack"><h2 style="font-size:24px">Folders</h2><div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(240px,1fr))">${f.folders.map((c) => `<div class="tilewrap"><button class="favdot ${c.inList ? 'on' : ''}" data-fav="${c.id}" aria-pressed="${!!c.inList}" aria-label="${c.inList ? 'Remove from' : 'Add to'} Favorites: ${esc(c.name)}" title="Favorite">${c.inList ? I.starOn(18) : I.star(18)}</button><a class="wide" href="/folder/${c.id}" aria-label="Open folder ${esc(c.name)}">
       <div class="thumb" style="--c:${bg};--f:${fg}"><span class="ph-title" style="font-size:18px">${esc(c.name)}</span>${imgTag(c.thumb)}</div>
       <div class="line"><span>${esc(c.name)}</span><span class="muted">${esc(counts(c))}</span></div></a></div>`).join('')}</div></section>` : ''}
     ${f.videos.length ? `<section class="stack"><h2 style="font-size:24px">Videos</h2><div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(240px,1fr))">${f.videos.map((e) => { const p = e.progress; const pct = p && p.dur ? (p.done ? 100 : 100 * p.pos / p.dur) : 0; const left = p && p.dur && !p.done && p.pos > 30 ? `${Math.max(1, Math.round((p.dur - p.pos) / 60))}m left` : p?.done ? 'Watched' : fmtRun(e.runtime); return `<div class="tilewrap"><button class="favdot ${e.inList ? 'on' : ''}" data-fav="${e.id}" aria-pressed="${!!e.inList}" aria-label="${e.inList ? 'Remove from' : 'Add to'} Favorites: ${esc(e.title)}" title="Favorite">${e.inList ? I.starOn(18) : I.star(18)}</button><a class="wide" href="/title/${e.id}" aria-label="${esc(e.title)}: details and cast">
@@ -554,7 +600,12 @@ function folderBody(f) {
     ${f.pictures.length ? `<section class="stack"><h2 style="font-size:24px">Pictures</h2><div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px">${f.pictures.map((p, n) => `<button class="pic" data-pic="${n}" aria-label="View picture ${esc(p.name)}" style="aspect-ratio:1;border:none;padding:0;border-radius:10px;overflow:hidden;background:${bg};cursor:pointer;position:relative">${imgTag(p.thumb, p.name).replace('<img ', '<img style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover" ')}</button>`).join('')}</div></section>` : ''}
     ${!f.folders.length && !f.videos.length && !f.pictures.length ? `<div class="empty">This folder is empty.</div>` : ''}`;
 }
-function bindFolder(f) { if (!f) return; $$('[data-pic]').forEach((b) => b.onclick = () => viewPictures(f.pictures, +b.dataset.pic)); }
+function bindFolder(f) {
+  if (!f) return;
+  $$('[data-pic]').forEach((b) => b.onclick = () => viewPictures(f.pictures, +b.dataset.pic));
+  $$('[data-social]').forEach((b) => b.onclick = () => openSocial(f.profile.links[+b.dataset.social].url));
+  $('[data-editprofile]')?.addEventListener('click', () => editProfile(f));
+}
 // Picture viewer with zoom. The picture is the original file, and zooming resizes it (not a stretched snapshot),
 // so the browser always draws it from the full-resolution original: sharp up to its real size on every device.
 function viewPictures(list, i) {
@@ -658,6 +709,7 @@ function viewPictures(list, i) {
   document.addEventListener('keydown', key, true); addEventListener('resize', onResize); document.body.append(d); draw();
 }
 on(/^\/app\/play\/(\w+)$/, (m) => go('/title/' + m[1]));
+on(/^\/app\/social$/, () => { history.back(); });   // only seen outside the Android app
 on(/^\/app\/update$/, () => { toast('Updates are checked inside the Lumenflix Android app'); go('/settings', true); });   // only seen if the Android app didn't take it
 on(/^\/folder\/(\w+)$/, async (m) => {
   render(loading(), '');

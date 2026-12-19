@@ -53,5 +53,12 @@
             android:screenOrientation="sensorLandscape"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
             android:theme="@style/LumenflixTheme" />
+
+        <!-- A model's own page (Instagram, X...) inside the app, opened from her folder in a private section. Not reachable from other apps. -->
+        <activity
+            android:name=".SocialActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
+            android:theme="@style/LumenflixTheme" />
     </application>
 </manifest>

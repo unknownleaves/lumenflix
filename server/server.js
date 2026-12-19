@@ -11,7 +11,7 @@ const { Store } = require('./store');
 const { Library, id: hid, THUMB_VF } = require('./library');
 const { Catalog, maturity } = require('./catalog');
 const { Online } = require('./online');
-const { Identify } = require('./identify');
+const { Identify, personName, socialKind } = require('./identify');
 const SEC = require('./security');
 const { Devices } = require('./devices');
 const { Translator } = require('./translate');
@@ -298,7 +298,43 @@ route('GET', '/api/home', (req, res, { profile }) => {
 });
 route('GET', '/api/folder/:id', (req, res, { profile, params }) => {
   const n = lib.nodes.get(params.id); if (!n || !privateOk(profile, n)) return fail(res, 404, 'Not found');
-  json(res, cat.folderView(n.id, profile));
+  json(res, { ...cat.folderView(n.id, profile), profile: folderProfile(n, profile) });
+});
+// ---- a model's profile on her folder in a private section: her own pages (you add them), a photo, a short note ----
+// Kept per folder (by its path), only on this server. Lumenflix never looks people up on social media by itself.
+if (!store.get('socials')) store.set('socials', {});
+const socialKey = (n) => { const show = lib.get(n.showId); return (show?.lib || '') + ':' + path.relative(lib.libs.find((l) => l.name === show?.lib)?.path || '', n.dir); };
+function folderProfile(n, profile) {
+  const saved = store.get('socials')[socialKey(n)] || null;
+  const name = personName(n.name);
+  if (!saved && !name) return null;                       // "Favorites", "2024"...: not a person
+  const links = (saved?.links || []).map((url) => ({ url, site: socialKind(url) })).filter((l) => l.site);
+  const have = new Set(links.map((l) => l.url));
+  const suggested = profile?.admin && name ? ident.linksOf(name).filter((u) => !have.has(u)).map((url) => ({ url, site: socialKind(url) })).filter((l) => l.site) : [];
+  const pic = saved?.photo && lib.pics.get(saved.photo) ? saved.photo : null;
+  return { name: saved?.name || name || n.name, bio: saved?.bio || '', links, suggested,
+    photo: pic ? `/img/${pic}/thumb` : name && ident.photoOf(name) ? `/img/${n.id}/profile` : null, photoId: pic };
+}
+route('PUT', '/api/folder/:id/profile', async (req, res, { profile, params }) => {
+  if (!isAdmin(profile)) return fail(res, 403, 'Admins only');
+  const n = lib.nodes.get(params.id); if (!n || !privateOk(profile, n)) return fail(res, 404, 'Not found');
+  const b = await body(req);
+  const links = [...new Set((Array.isArray(b.links) ? b.links : []).map((u) => String(u || '').trim()).filter(Boolean))].slice(0, 12);
+  for (const u of links) if (u.length > 300 || !socialKind(u)) return fail(res, 400, `Use full https addresses, like https://www.instagram.com/name (this one isn\u2019t: ${u.slice(0, 60)})`);
+  const photo = b.photo && lib.pics.get(b.photo)?.showId === n.showId ? b.photo : null;
+  const rec = { name: String(b.name || '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 60), bio: String(b.bio || '').replace(/[\u0000-\u0008\u000b-\u001f]/g, '').trim().slice(0, 600), links, photo };
+  const all = store.get('socials'), k = socialKey(n);
+  if (!rec.links.length && !rec.bio && !rec.photo && !rec.name) delete all[k]; else all[k] = rec;
+  store.save('socials');
+  json(res, folderProfile(n, profile));
+});
+// Her profile photo from ThePornDB (memory only, like every private picture)
+route('GET', '/img/:id/profile', async (req, res, { profile, params }) => {
+  const n = lib.nodes.get(params.id); if (!n || !privateOk(profile, n)) return fail(res, 404, 'Not found');
+  const name = personName(n.name); const url = name && ident.photoOf(name); if (!url) return fail(res, 404, 'No image');
+  const k = 'person:' + url; let buf = memThumbs.get(k);
+  if (!buf) { buf = await online.fetchImage(url); if (buf) memThumbs.set(k, buf); }
+  return buf ? send(res, 200, buf, 'image/jpeg', { 'Cache-Control': 'private, no-store' }) : fail(res, 404, 'No image');
 });
 route('GET', '/pic/:id', (req, res, { profile, params }) => {
   const p = lib.pics.get(params.id); if (!p || !privateOk(profile, p)) return fail(res, 404, 'Not found');
@@ -310,7 +346,9 @@ route('GET', '/api/item/:id', (req, res, { profile, params }) => {
   const it = lib.get(params.id); if (!it) return fail(res, 404, 'Not found');
   const check = it.type === 'episode' ? lib.get(it.showId) || it : it;
   if (!cat.canSee(check, profile)) return fail(res, 403, 'Not available on this profile');
-  json(res, cat.pub(it, profile, undefined, true));
+  const o = cat.pub(it, profile, undefined, true);
+  if (it.type === 'show' && it.private && o.folder && lib.nodes.get(it.root)) o.folder.profile = folderProfile(lib.nodes.get(it.root), profile);
+  json(res, o);
 });
 route('GET', '/api/search', (req, res, { profile, q }) => json(res, cat.search(profile, q.get('q'), Object.fromEntries(['type', 'audio', 'subs', 'access', 'maxRating', 'maxMin', 'genre'].map((k) => [k, q.get(k) || null])))));
 route('GET', '/api/facets', (req, res, { profile }) => json(res, cat.facets(profile)));
