@@ -331,3 +331,74 @@ dl.info dt{color:var(--muted)}dl.info dd{margin:0;overflow-wrap:anywhere}
 .heropv.on{opacity:1}
 @media (prefers-reduced-motion:reduce){.heropv{display:none}}
 .badge.imdb{background:#F5C518;color:#000;border-color:#F5C518;font-weight:700;text-decoration:none}
+
+/* ================= Theatre look =================
+   Near-black auditorium, deep velvet, warm stage light. System fonts only, still light:
+   the moving light is one CSS animation and stops for Lite mode and "reduce motion". */
+:root{--bg:#0B0A0F;--panel:#141118;--line:#221D28;--line2:#352C3B;--text:#F4EDE1;--muted:#ABA196;--soft:#D6CDBF;--velvet:#2A0E16;--velvet2:#4A0F1D;--glow:rgba(245,181,68,.35)}
+body{background:radial-gradient(ellipse 90% 520px at 50% -120px,#1E0C12 0%,var(--bg) 70%) no-repeat,var(--bg)}
+.lite body,.lite{background:var(--bg)}
+.top{background:rgba(11,10,15,.9);border-bottom:1px solid transparent;border-image:linear-gradient(90deg,transparent,rgba(245,181,68,.45),transparent) 1}
+.logo{text-transform:uppercase;letter-spacing:.2em;font-size:19px;font-weight:800;color:var(--accent)}
+.nav a.on{background:var(--accent);color:var(--on-accent);border-radius:999px}
+.nav a{border-radius:999px}
+.btn.primary{box-shadow:0 8px 30px var(--glow)}
+.btn.primary:hover{filter:brightness(1.07);background:var(--accent)}
+.btn.ghost{border-color:transparent;color:var(--soft)}
+.eyebrow{font-size:13px;font-weight:700;letter-spacing:.28em;text-transform:uppercase;color:var(--accent);display:inline-flex;align-items:center;gap:10px}
+.eyebrow::before{content:"";width:8px;height:8px;border-radius:4px;background:var(--accent);box-shadow:0 0 12px var(--accent);flex:0 0 auto;animation:bulb 2.4s ease-in-out infinite}
+@keyframes bulb{50%{opacity:.45}}
+
+/* the stage (home hero) */
+.hero.stage{position:relative;border-color:#33202A;background:radial-gradient(ellipse 75% 130% at 25% -20%,#3A1A10 0%,#1E0D11 42%,#120E15 78%);box-shadow:0 40px 120px rgba(0,0,0,.5),0 0 0 1px rgba(245,181,68,.05)}
+.hero.stage::before,.hero.stage::after{content:"";position:absolute;top:0;bottom:0;width:22px;z-index:2;pointer-events:none;background:repeating-linear-gradient(90deg,var(--velvet2) 0 11px,#24070E 11px 22px);opacity:.95}
+.hero.stage::before{left:0;box-shadow:8px 0 30px rgba(0,0,0,.6)}
+.hero.stage::after{right:0;box-shadow:-8px 0 30px rgba(0,0,0,.6)}
+.hero.stage .copy{position:relative;z-index:1;padding-left:56px}
+.hero.stage .copy::before{content:"";position:absolute;top:-140px;left:20%;width:520px;height:760px;pointer-events:none;z-index:-1;transform-origin:50% 0;
+  background:conic-gradient(from 168deg at 50% 0%,transparent 0deg,rgba(255,205,120,.16) 12deg,rgba(255,205,120,.05) 22deg,transparent 26deg);animation:sweep 9s ease-in-out infinite alternate}
+@keyframes sweep{from{transform:translateX(-80px) rotate(-7deg)}to{transform:translateX(80px) rotate(7deg)}}
+.hero.stage .art{box-shadow:inset 40px 0 60px -20px #120E15}
+.hero.stage h1{letter-spacing:-.03em}
+
+/* lit marquee */
+.marquee{display:flex;flex-wrap:wrap;align-items:center;gap:14px 20px;margin-top:-26px;padding:14px 22px;border-radius:14px;background:#120F16;border:1px solid var(--line2);
+  box-shadow:inset 0 0 0 4px var(--bg),inset 0 0 0 5px rgba(245,181,68,.35),0 0 40px rgba(245,181,68,.06);font-size:15px}
+.marquee b{font-size:13px;letter-spacing:.3em;text-transform:uppercase;color:var(--accent)}
+.marquee a{color:var(--soft)}.marquee a:hover{color:var(--accent)}
+.marquee i{color:#4A4250;font-style:normal;font-size:11px}
+
+/* rows and cards: a warm glow when picked */
+.row h2,.wrap>section>h2{letter-spacing:-.01em}
+.card:hover .thumb,.card:focus-visible .thumb,.card:hover .poster,.card:focus-visible .poster,a.wide:hover .thumb,a.wide:focus-visible .thumb{box-shadow:0 0 0 2px var(--accent),0 14px 40px var(--glow)}
+.thumb,.poster{transition:box-shadow .2s}
+.panel{background:linear-gradient(180deg,#16121A,#131016)}
+
+/* box office (title page) */
+.thero::after{background:linear-gradient(90deg,rgba(11,10,15,.95) 0%,rgba(20,8,12,.78) 45%,rgba(11,10,15,.3) 100%)}
+.thero .eyebrow{margin-bottom:-4px}
+
+/* screening room: house lights dim as the film starts */
+.player::after{content:"";position:absolute;inset:0;background:#000;pointer-events:none;z-index:5;animation:houselights .9s ease-out forwards}
+@keyframes houselights{from{opacity:1}to{opacity:0;visibility:hidden}}
+.player .seek::-webkit-slider-thumb{box-shadow:0 0 14px var(--accent)}
+
+/* intermission */
+.intermission{position:absolute;inset:0;z-index:8;display:flex;align-items:center;justify-content:center;background:rgba(9,8,12,.55);backdrop-filter:blur(6px);opacity:0;transition:opacity .4s;cursor:pointer}
+.intermission.on{opacity:1}
+.intermission .curtain{position:absolute;top:0;bottom:0;width:16vw;max-width:200px;background:repeating-linear-gradient(90deg,#5A1324 0 18px,#300A14 18px 36px);transition:transform .6s cubic-bezier(.2,.8,.2,1)}
+.intermission .curtain.l{left:0;transform:translateX(-100%);box-shadow:20px 0 60px #000}
+.intermission .curtain.r{right:0;transform:translateX(100%);box-shadow:-20px 0 60px #000}
+.intermission.on .curtain{transform:none}
+.intermission .valance{position:absolute;top:0;left:0;right:0;height:46px;background:repeating-linear-gradient(90deg,#5A1324 0 30px,#3A0C18 30px 60px);border-bottom:3px solid var(--accent);transform:translateY(-100%);transition:transform .6s}
+.intermission.on .valance{transform:none}
+.intermission .ibox{position:relative;cursor:default;max-width:760px;margin:0 20vw 0;padding:32px;display:flex;flex-direction:column;gap:16px;text-align:left}
+.intermission h2{font-size:clamp(30px,4.5vw,56px);font-weight:800;line-height:1.02;letter-spacing:-.02em}
+.intermission p{margin:0;font-size:17px;color:var(--soft);line-height:1.5}
+@media (max-width:700px){.intermission .curtain{width:28px}.intermission .ibox{margin:0 36px;padding:20px 8px}.intermission .row-h .btn{flex:1 1 100%}.hero.stage .copy{padding-left:40px}.marquee{margin-top:-30px}}
+
+/* Lite mode and reduce motion: no moving light, no bulbs, no dimming */
+.lite .hero.stage .copy::before{display:none}
+.lite .eyebrow::before,.lite .player::after{animation:none}
+.lite .player::after{display:none}
+@media (prefers-reduced-motion:reduce){.hero.stage .copy::before,.eyebrow::before{animation:none}.player::after{display:none}.intermission,.intermission .curtain,.intermission .valance{transition:none}}

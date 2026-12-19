@@ -181,7 +181,7 @@ class Catalog {
     const byAdded = [...titles].sort((a, b) => b.added - a.added);
     const rows = [];
     const cw = this.continueWatching(profile).map((id) => this.lib.get(id)).filter((i) => i && !i.private);
-    if (cw.length) rows.push({ id: 'continue', title: 'Continue watching', kind: 'wide', items: cw.map(P) });
+    if (cw.length) rows.push({ id: 'continue', title: 'Your seats are saved', kind: 'wide', items: cw.map(P) });
     const list = u.list.map((id) => this.lib.get(id)).filter((i) => i && !i.private && this.canSee(i, profile));
     if (list.length) rows.push({ id: 'list', title: 'Favorites', items: list.map(P) });
     const t10 = top.map((id) => this.lib.get(id)).filter((i) => i && this.canSee(i, profile));
@@ -248,7 +248,7 @@ class Catalog {
     const titles = this.titles(profile).filter((i) => i.lib === libName).sort((a, b) => b.added - a.added);
     const rows = [];
     const cw = this.continueWatching(profile).map((id) => this.lib.get(id)).filter(inLib);
-    if (cw.length) rows.push({ id: 'continue', title: 'Continue watching', kind: 'wide', items: cw.map(P) });
+    if (cw.length) rows.push({ id: 'continue', title: 'Your seats are saved', kind: 'wide', items: cw.map(P) });
     const eps = this.lib.all().filter((i) => i.file && inLib(i) && (i.type === 'episode' || i.type === 'video')).sort((a, b) => b.added - a.added).slice(0, 20);
     if (eps.length && titles.some((t) => t.type === 'show')) rows.push({ id: 'newest', title: 'Newest videos', kind: 'wide', items: eps.map(P) });
     if (titles.length) rows.push({ id: 'recent', title: 'Recently added', kind: titles[0].private || titles[0].type === 'video' ? 'wide' : undefined, link: true, items: titles.slice(0, 20).map(P) });

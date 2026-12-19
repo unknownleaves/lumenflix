@@ -165,7 +165,7 @@ document.addEventListener('click', async (e) => {
   card.remove();
   if (sec && !sec.querySelector('.cwcard')) sec.remove();
   (next?.querySelector('[data-cwx]') || document.querySelector('.scroller a'))?.focus?.();
-  undoToast('Removed from Continue watching', async () => { await post(`/api/continue/${id}/restore`); route(); });
+  undoToast('Removed from Your seats', async () => { await post(`/api/continue/${id}/restore`); route(); });
 });
 function undoToast(msg, undo) {
   let t = $('.toast'); if (!t) { t = document.createElement('div'); t.className = 'toast'; t.setAttribute('role', 'status'); document.body.append(t); }
@@ -391,11 +391,12 @@ on(/^\/$/, async () => {
   const empty = !h.rows.some((r) => r.items.length);
   render(`<div class="wrap">
     ${h.notices.map((n) => `<div class="notice">${I.bell(20)}<span style="flex:1"><b>${esc(n.title)}</b> is now on your server.</span><a class="btn small primary" href="/title/${n.itemId}">Take a look</a><button class="btn small" data-dismiss="${n.id}">Dismiss</button></div>`).join('')}
-    ${hero ? `<section class="hero" aria-label="Featured"><div class="copy"><span class="eyebrow">${esc(hero.tag || 'From your library')}</span><h1>${esc(hero.title)}</h1>
+    ${hero ? `<section class="hero stage" aria-label="Now showing"><div class="copy"><span class="eyebrow">Now showing${hero.tag ? ' · ' + esc(hero.tag) : ''}</span><h1>${esc(hero.title)}</h1>
       <div class="meta">${[hero.year, hero.type === 'show' ? `${hero.seasonCount} season${hero.seasonCount > 1 ? 's' : ''}` : fmtRun(hero.runtime), hero.genres.slice(0, 2).join(', '), hero.rating].filter(Boolean).map((x) => `<span>${esc(x)}</span>`).join('<span>·</span>')}</div>
       ${h.heroPlot ? `<p>${esc(h.heroPlot)}</p>` : ''}
-      <div class="row-h"><a class="btn primary" href="/title/${hero.id}?play=1">${I.play()}Play</a><a class="btn" href="/title/${hero.id}">Details</a><button class="btn" id="surprise" title="Pick something for me">${I.shuffle(18)}Play something</button></div></div>
+      <div class="row-h"><a class="btn primary" href="/title/${hero.id}?play=1" aria-label="Play ${esc(hero.title)}">${I.play()}Curtain up</a><a class="btn" href="/title/${hero.id}">Box office</a><button class="btn" id="surprise" title="Pick something for me">${I.shuffle(18)}Surprise me</button></div></div>
       <div class="art" style="--tint:${pal(hero.id)[0]};${heroArt}"></div></section>` : ''}
+    ${marquee(h)}
     ${empty ? `<div class="empty"><h2 style="color:var(--text);margin-bottom:10px">Your library is empty</h2>Lumenflix is looking in: ${lib.map((l) => `<br><code>${esc(l.path)}</code> ${l.ok ? '' : '(folder not found)'}`).join('')}<br><br>Add videos there, then use <a href="/settings" style="color:var(--accent)">Settings › Scan now</a>.</div>` : ''}
     ${h.rows.filter((r) => r.items.length).map(row).join('')}
     ${statusStrip()}
@@ -404,6 +405,22 @@ on(/^\/$/, async () => {
   if (hero && !hero.private) startPreview(hero.id);
   $$('[data-dismiss]').forEach((b) => b.onclick = async () => { await post('/api/remind/' + b.dataset.dismiss); b.closest('.notice').remove(); });
 });
+// The lit marquee under the stage: what's new tonight, in a sentence or three.
+function marquee(h) {
+  const all = h.rows.flatMap((r) => r.items);
+  const seen = new Set(); const uniq = all.filter((i) => !seen.has(i.id) && seen.add(i.id));
+  const fresh = uniq.filter((i) => i.tag === 'New' && i.type === 'movie').length;
+  const eps = uniq.filter((i) => /New (episodes|season)/.test(i.tag || ''));
+  const cw = h.rows.find((r) => r.id === 'continue')?.items[0];
+  const bits = [
+    fresh ? [`${fresh} new arrival${fresh > 1 ? 's' : ''} in Movies`, '/movies'] : null,
+    eps[0] ? [`${eps[0].title}: ${eps[0].tag.toLowerCase()}`, '/title/' + eps[0].id] : null,
+    cw ? [`Your seat in ${cw.type === 'episode' ? cw.showTitle : cw.title} is saved`, '/watch/' + cw.id] : null,
+    S.server.live ? ['Live TV is on', '/new'] : null
+  ].filter(Boolean).slice(0, 3);
+  if (!bits.length) return '';
+  return `<nav class="marquee" aria-label="Tonight"><b>Tonight</b>${bits.map(([t, href], n) => `${n ? '<i aria-hidden="true">◆</i>' : ''}<a href="${href}">${esc(t)}</a>`).join('')}</nav>`;
+}
 function statusStrip() {
   const libs = S.server.libraries || [];
   return `<footer class="panel row-h" style="padding:18px 22px;font-size:14px;justify-content:space-between"><span class="row-h"><span class="dot"></span><b>${esc(S.server.serverName || 'Lumenflix')} · online</b></span>
@@ -456,7 +473,7 @@ on(/^\/title\/(\w+)$/, async (m, q) => {
   const bgStyle = `--tint:${S.tint ? bg : '#141417'};${!S.lite && it.backdrop ? `background-image:url('${it.backdrop}')` : ''}`;
   render(`<section class="thero" style="${bgStyle}"><div class="in">
       ${it.private ? `<div class="thumb hide-phone" style="--c:${bg};--f:${fg};width:320px;flex:0 0 320px"><span class="ph-title">${esc(it.title)}</span>${imgTag(it.thumb)}</div>` : `<div class="poster hide-phone" style="--c:${bg};--f:${fg}"><span class="ph-kind">${kindLabel(it)}</span><span class="ph-title">${esc(it.title)}</span>${imgTag(it.poster)}</div>`}
-      <div class="stack" style="flex:1 1 480px;gap:16px"><h1>${esc(it.title)}</h1>
+      <div class="stack" style="flex:1 1 480px;gap:16px"><span class="eyebrow">${it.private ? 'Private screening' : 'Box office'}</span><h1>${esc(it.title)}</h1>
         <div class="meta" style="color:var(--soft)">${meta.map((x) => `<span>${esc(x)}</span>`).join('<span>·</span>')}${v ? `<span class="badge">${esc(vidLabel(v))}</span>` : ''}${it.vr?.label ? `<span class="badge" style="border-color:var(--accent);color:var(--accent)">${esc(it.vr.label)}</span>` : ''}${it.tag ? `<span class="tag">${esc(it.tag)}</span>` : ''}${it.imdb ? `<a class="badge imdb" href="https://www.imdb.com/title/${encodeURIComponent(it.imdb)}/" target="_blank" rel="noopener noreferrer" aria-label="Open on IMDb${it.imdbRating ? ', rated ' + esc(it.imdbRating) : ''}">IMDb${it.imdbRating ? ' ' + esc(it.imdbRating) : ''}</a>` : ''}${it.studio || it.released ? `<span>${esc([it.studio, it.released].filter(Boolean).join(' · '))}</span>` : ''}</div>
         ${it.tagline ? `<p class="soft" style="margin:0;font-style:italic">${esc(it.tagline)}</p>` : ''}
         <div class="row-h" style="margin-top:6px">
@@ -764,7 +781,7 @@ function mountPlayer(it, startT, from) {
   let handedOff = false;
   function playInApp(t) {
     if (handedOff) return 'native'; handedOff = true;
-    v.pause(); v.removeAttribute('src'); try { v.load(); } catch {}
+    (P.sysPause = Date.now(), v.pause()); v.removeAttribute('src'); try { v.load(); } catch {}
     location.href = `/app/play/${it.id}?t=${Math.floor(t || 0)}&dur=${Math.round(dur() || 0)}&title=${encodeURIComponent(it.title || '')}&conv=${conv().full ? 1 : 0}${P.sub ? '&sub=' + P.sub : ''}`;
     setTimeout(exit, 400);
     return 'native';
@@ -797,7 +814,7 @@ function mountPlayer(it, startT, from) {
   }
   function cantPlay(reason) {
     const admin = S.me.admin && S.server.hasFfmpeg && !conv().full;
-    v.pause();
+    (P.sysPause = Date.now(), v.pause());
     let m = $('.msg', pl); if (!m) { m = document.createElement('div'); m.className = 'msg'; pl.append(m); }
     m.innerHTML = `<b style="font-size:18px">This video can’t play in this browser</b><p style="margin:0">${esc(reason)}</p>${details() ? `<p class="muted" style="margin:0;font-size:13px">File: ${esc(details())}${lastErr ? ` · Tried: ${esc(lastErr.tried.map((t) => ({ direct: 'as-is', remux: 'converted sound', convert: 'converted video' }[t] || t)).join(', '))} · Browser error ${lastErr.code ?? '?'} (${esc({ 1: 'stopped', 2: 'network', 3: 'decoding', 4: 'not supported' }[lastErr.code] || 'unknown')})` : ''}</p>` : ''}
       <div class="row-h" style="justify-content:center">${nativeOK ? '<button class="btn primary" id="mnative">Play in the app’s player</button>' : ''}${admin ? '<button class="btn primary" id="mconv">Turn on video conversion and play</button>' : ''}<a class="btn" href="/stream/${it.id}?dl=1" download>Download file</a><button class="btn" id="mback">Go back</button></div>
@@ -845,7 +862,7 @@ function mountPlayer(it, startT, from) {
       if (nativeOK) return playInApp(now());
       tried.add(P.mode); if (P.mode !== 'convert') tried.add('remux');
       if (!tried.has('convert') && conv().full) { P.mode = 'convert'; toast('No picture in this browser, converting the video…'); load(now()); }
-      else { v.pause(); cantPlay(`Its picture is in a format this browser doesn\u2019t support${it.video?.codec === 'hevc' ? ' (HEVC/H.265 \u2014 Safari, Edge with the HEVC extension, and most TVs and phones can play it)' : ''}.`); }
+      else { (P.sysPause = Date.now(), v.pause()); cantPlay(`Its picture is in a format this browser doesn\u2019t support${it.video?.codec === 'hevc' ? ' (HEVC/H.265 \u2014 Safari, Edge with the HEVC extension, and most TVs and phones can play it)' : ''}.`); }
     }
   }, 2000));
   const precheck = (t) => {
@@ -860,6 +877,31 @@ function mountPlayer(it, startT, from) {
   let lastSent = 0;
   const report = (force) => { if (it.live || !dur()) return; const t = now(); if (!force && Math.abs(t - lastSent) < 10) return; lastSent = t; const b = JSON.stringify({ id: it.id, pos: t, dur: dur() }); fetch('/api/progress', { method: 'POST', body: b, keepalive: true, credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Lumenflix': '1' } }).catch(() => {}); };
   v.addEventListener('pause', () => { report(true); $('#pplay').innerHTML = I.play(24); $('#pplay').setAttribute('aria-label', 'Play'); pl.classList.remove('idle'); });
+  // Intermission: a paused film raises the house lights halfway and shows where you are and when it would end.
+  let interT = 0;
+  const inter = document.createElement('div'); inter.className = 'intermission'; inter.hidden = true; pl.append(inter);
+  const hideInter = () => { clearTimeout(interT); if (!inter.hidden) { inter.classList.remove('on'); setTimeout(() => { if (!inter.classList.contains('on')) inter.hidden = true; }, 450); } };
+  const showInter = () => {
+    if (it.live || P.ended || !v.paused || v.seeking || !(now() > 1) || Date.now() - (P.sysPause || 0) < 2500 || document.visibilityState !== 'visible' || !$('#pl')) return;
+    const d = dur(), t = now(), left = d ? Math.max(0, d - t) : 0;
+    const ends = left ? new Date(Date.now() + left * 1000 / (v.playbackRate || 1)).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
+    inter.innerHTML = `<div class="curtain l" aria-hidden="true"></div><div class="curtain r" aria-hidden="true"></div><div class="valance" aria-hidden="true"></div>
+      <div class="ibox" role="dialog" aria-label="Intermission"><span class="eyebrow">Intermission</span><h2>${esc(title)}</h2>
+      <p>${esc([`Paused at ${fmtT(t)}`, sub, left ? `${fmtT(left)} to go, ends around ${ends}` : ''].filter(Boolean).join(' · '))}</p>
+      <div class="row-h"><button class="btn primary" data-i="seat">${I.play()}Back to your seat</button><button class="btn" data-i="replay">Replay last 30 s</button><button class="btn ghost" data-i="leave">Leave and save my seat</button></div></div>`;
+    inter.hidden = false; requestAnimationFrame(() => inter.classList.add('on'));
+    $('[data-i="seat"]', inter).focus();
+  };
+  inter.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-i]'); e.stopPropagation();
+    if (!b) { v.play().catch(() => {}); return; }                          // a tap on the curtains also resumes
+    if (b.dataset.i === 'seat') v.play().catch(() => {});
+    else if (b.dataset.i === 'replay') { hideInter(); if (P.mode === 'direct') { v.currentTime = Math.max(0, v.currentTime - 30); v.play().catch(() => {}); } else { seekTo(Math.max(0, now() - 30)); } }
+    else if (b.dataset.i === 'leave') exit();
+  });
+  v.addEventListener('pause', () => { clearTimeout(interT); interT = setTimeout(showInter, 1600); });
+  ['play', 'seeking', 'emptied'].forEach((ev) => v.addEventListener(ev, hideInter));
+  cleanups.push(() => clearTimeout(interT));
   v.addEventListener('play', () => { $('#pplay').innerHTML = I.pause(26); $('#pplay').setAttribute('aria-label', 'Pause'); poke(); });
   v.addEventListener('timeupdate', () => {
     const t = now(), d = dur();
@@ -1000,7 +1042,7 @@ function mountPlayer(it, startT, from) {
   // ----- sleep timer
   const sleepMenu = () => `<div class="colm"><b>SLEEP TIMER</b>${[['off', 'Off'], ['15', '15 minutes'], ['30', '30 minutes'], ['45', '45 minutes'], ['60', '1 hour'], ...(it.nextEpisode || it.type === 'episode' ? [['ep', 'End of this episode']] : [['ep', 'End of this video']])].map(([k, l]) => `<button class="opt ${(P.sleep || 'off') === k ? 'on' : ''}" data-sleep="${k}">${l}</button>`).join('')}${P.sleepAt ? `<span class="muted" style="font-size:13px">Stops at ${new Date(P.sleepAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span>` : ''}</div>`;
   const sleepNow = () => {
-    v.pause(); P.sleep = null; P.sleepAt = 0; clearInterval(P.sleepT);
+    (P.sysPause = Date.now(), v.pause()); P.sleep = null; P.sleepAt = 0; clearInterval(P.sleepT);
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     const box = document.createElement('div'); box.className = 'resumebox';
     box.innerHTML = `<span style="color:var(--accent)">${I.moon(36)}</span><b style="font-size:22px">Sleep timer: paused</b><span class="soft">Still watching?</span><div class="row-h" style="gap:10px;justify-content:center"><button class="btn primary" data-k="1">${I.play()}Keep watching</button><button class="btn" data-k="0">Exit</button></div>`;
