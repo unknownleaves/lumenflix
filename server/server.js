@@ -8,9 +8,10 @@ const crypto = require('crypto');
 const { spawn, execFileSync } = require('child_process');
 const https = require('https');
 const { Store } = require('./store');
-const { Library, id: hid } = require('./library');
+const { Library, id: hid, THUMB_VF } = require('./library');
 const { Catalog, maturity } = require('./catalog');
 const { Online } = require('./online');
+const { Identify } = require('./identify');
 const SEC = require('./security');
 const { Devices } = require('./devices');
 const { Translator } = require('./translate');
@@ -34,6 +35,7 @@ const store = new Store(DATA);
 const lib = new Library(store, parseLibs(), log);
 const cat = new Catalog(lib, store);
 const online = new Online(store, lib, log);
+const ident = new Identify(store, lib, online, log);
 const devices = new Devices(store, () => store.get('settings').secret);
 let certFp = '';   // fingerprint of the secure address's certificate, so the app can recognise this server at home
 const APP_URL = 'https://github.com/unknownleaves/lumenflix/releases/latest/download/Lumenflix.apk';
@@ -214,6 +216,7 @@ async function liveChannels() {
 // ---------------- requests fulfilled by new files ----------------
 const norm = (s) => String(s || '').toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]+/g, ' ').replace(/\b(the|a|an)\b/g, '').trim();
 lib.onScan = () => {
+  ident.afterScan();     // first: put back real titles found earlier, so posters are looked up under them
   online.afterScan();
   translator.afterScan();
   const reqs = store.get('requests'); let changed = false;
@@ -473,7 +476,8 @@ route('POST', '/api/markers/:id', async (req, res, { profile, params }) => {
   store.save('markers'); json(res, m[key] || {});
 });
 
-const pubSettings = () => { const { secret: _, tmdbKey, ...s } = store.get('settings'); return { ...s, tmdbKey: tmdbKey ? '••••' + tmdbKey.slice(-4) : '' }; };
+const mask = (k) => (k ? '••••' + k.slice(-4) : '');
+const pubSettings = () => { const { secret: _, tmdbKey, osKey, tpdbKey, ...s } = store.get('settings'); return { ...s, tmdbKey: mask(tmdbKey), osKey: mask(osKey), tpdbKey: mask(tpdbKey), ocrAvailable: ident.ocr }; };
 route('GET', '/api/settings', (req, res, { profile }) => { if (!isAdmin(profile)) return fail(res, 403, 'Admins only'); json(res, pubSettings()); });
 route('PUT', '/api/settings', async (req, res, { profile }) => {
   if (!isAdmin(profile)) return fail(res, 403, 'Admins only');
@@ -485,9 +489,12 @@ route('PUT', '/api/settings', async (req, res, { profile }) => {
   if (b.serverName) s.serverName = String(b.serverName).slice(0, 40);
   if ('onlineMeta' in b) s.onlineMeta = !!b.onlineMeta;
   if ('remoteAddress' in b) { const v = String(b.remoteAddress || '').trim().replace(/\/+$/, ''); if (v && !/^https:\/\/[a-z0-9.-]+(:\d+)?$/i.test(v)) return fail(res, 400, 'Use an https address, e.g. https://app-8787-yourname.us14.ugdocker.link'); s.remoteAddress = v; }
-  if ('tmdbKey' in b && !String(b.tmdbKey).startsWith('••••')) s.tmdbKey = String(b.tmdbKey || '').trim().slice(0, 400);
+  // Keys are kept only in the server's settings file and are never sent back in full.
+  for (const k of ['tmdbKey', 'osKey', 'tpdbKey']) if (k in b && !String(b[k]).startsWith('••••')) { const v = String(b[k] || '').trim(); if (/[^\x21-\x7e]/.test(v)) return fail(res, 400, 'That key has characters a key never has'); s[k] = v.slice(0, 400); }
+  for (const k of ['adultLookup', 'ocrTitles']) if (k in b) s[k] = !!b[k];
   store.save('settings');
   if ('onlineMeta' in b || 'tmdbKey' in b) online.afterScan();
+  if (['osKey', 'tpdbKey', 'adultLookup', 'ocrTitles'].some((k) => k in b)) lib.scan();
   json(res, pubSettings());
 });
 // ---- foreign-language subtitles made on the NAS (admins) ----
@@ -530,7 +537,21 @@ route('POST', '/api/refresh/:id', (req, res, { profile, params }) => {
   if (!isAdmin(profile)) return fail(res, 403, 'Admins only');
   let it = lib.get(params.id); if (it?.type === 'episode') it = lib.get(it.showId);
   if (!it || !['movie', 'show'].includes(it.type)) return fail(res, 404, 'Not found');
-  online.refresh(it); json(res, { ok: true });
+  if (it.type === 'movie') { delete store.get('idents')[ident.fkey(it)]; store.save('idents'); delete it.ident; }
+  online.refresh(it); lib.scan(); json(res, { ok: true });
+});
+// Set the right title by hand when nothing could find it. Kept per file, like a found title.
+route('POST', '/api/identify/:id', async (req, res, { profile, params }) => {
+  if (!isAdmin(profile)) return fail(res, 403, 'Admins only');
+  const it = lib.get(params.id); if (!it?.file || !['movie', 'episode'].includes(it.type) || (it.type === 'episode' && !it.private)) return fail(res, 404, 'Not found');
+  const b = await body(req); const title = String(b.title || '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 200);
+  if (!title) return fail(res, 400, 'Type a title');
+  const year = /^(19|20)\d{2}$/.test(String(b.year || '')) ? +b.year : null;
+  const r = it.private ? { kind: 'adult', src: 'set by you', title, performers: String(b.cast || '').split(',').map((x) => x.trim()).filter(Boolean).slice(0, 12), studio: String(b.studio || '').slice(0, 80), adultTried: true }
+    : { kind: 'movie', src: 'set by you', title, year, osTried: true, ocrTried: true };
+  store.get('idents')[ident.fkey(it)] = { ...r, at: Date.now() }; store.save('idents');
+  ident.apply(it, r); if (!it.private) online.refresh(it);
+  json(res, { ok: true });
 });
 route('POST', '/api/refresh-all', (req, res, { profile }) => { if (!isAdmin(profile)) return fail(res, 403, 'Admins only'); online.refreshAll(); json(res, { ok: true }); });
 route('POST', '/api/scan', (req, res, { profile }) => { if (!isAdmin(profile)) return fail(res, 403, 'Admins only'); setImmediate(() => lib.scan()); json(res, { ok: true }); });
@@ -542,7 +563,7 @@ route('GET', '/api/server', (req, res) => {
   json(res, {
     cpu: total ? Math.round(100 * (1 - idle / total)) : 0, memUsed: os.totalmem() - os.freemem(), memTotal: os.totalmem(), appMem: process.memoryUsage().rss,
     streams: active.direct.size, converting: [...active.convert.values()].map((c) => (c.full ? 'full' : 'audio')),
-    queue: { probe: lib.probeQ.length, thumbs: lib.thumbQ.length, online: online.q.length }, online: { ...online.stats, on: online.on }, items: lib.items.size, scanning: lib.scanning, lastScan: lib.lastScan
+    queue: { probe: lib.probeQ.length, thumbs: lib.thumbQ.length, online: online.q.length, identify: ident.q.length }, online: { ...online.stats, on: online.on }, identify: { ...ident.stats, ocr: ident.ocrOn, fingerprint: !!ident.osKey, adult: ident.adultOn }, items: lib.items.size, scanning: lib.scanning, lastScan: lib.lastScan
   });
 });
 route('GET', '/api/live', async (req, res, { profile }) => json(res, profile.kids ? [] : (await liveChannels()).map((c, i) => ({ i, name: c.name, num: c.num, logo: c.logo }))));
@@ -566,6 +587,13 @@ function thumbSource(x) {
 }
 async function memThumb(it) {
   const src = thumbSource(it);
+  const remote = (it.type === 'episode' && it.remoteThumb) || (it.type === 'show' && lib.get(it.episodeIds?.[0])?.remoteThumb) || null;
+  if (remote) {                                  // the studio's own cover picture, kept in memory only
+    const rk = 'remote:' + remote;
+    if (memThumbs.has(rk)) return memThumbs.get(rk);
+    const b = await online.fetchImage(remote);
+    if (b) { memThumbs.set(rk, b); while (memThumbs.size > 300) memThumbs.delete(memThumbs.keys().next().value); return b; }
+  }
   if (!src || !lib.hasFfmpeg) return null;
   const key = src.key;
   if (memThumbs.has(key)) { const b = memThumbs.get(key); memThumbs.delete(key); memThumbs.set(key, b); return b; }
@@ -575,7 +603,7 @@ async function memThumb(it) {
     const dur = src.dur || 0;
     const grab = (t) => new Promise((resolve) => {
       const input = src.image ? ['-i', src.image] : ['-ss', String(t), '-i', src.video];
-      const p = spawn('nice', ['-n', '15', 'ffmpeg', '-v', 'quiet', ...input, '-frames:v', '1', '-vf', "scale='min(480,iw)':-2", '-q:v', '5', '-f', 'image2', '-c:v', 'mjpeg', 'pipe:1'], { stdio: ['ignore', 'pipe', 'ignore'] });
+      const p = spawn('nice', ['-n', '15', 'ffmpeg', '-v', 'quiet', ...input, '-frames:v', '1', '-vf', src.image ? "scale='min(640,iw)':-2" : THUMB_VF, '-q:v', '4', '-f', 'image2', '-c:v', 'mjpeg', 'pipe:1'], { stdio: ['ignore', 'pipe', 'ignore'] });
       const chunks = []; p.stdout.on('data', (d) => chunks.push(d));
       const timer = setTimeout(() => p.kill('SIGKILL'), 20000);
       p.on('error', () => { clearTimeout(timer); resolve(null); });

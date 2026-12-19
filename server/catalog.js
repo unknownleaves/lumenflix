@@ -68,10 +68,12 @@ class Catalog {
     }
     if (item.type === 'video') o.album = item.album;
     if (item.type === 'show') { o.seasonCount = item.seasons.length; o.episodeCount = item.episodeIds.length; }
+    if (!item.private && /^tt\d{5,10}$/.test(item.imdb || '')) { o.imdb = item.imdb; o.imdbRating = item.imdbRating || ''; }
+    if (item.private && item.type === 'episode' && item.ident) o.sub = [item.studio, (item.cast || []).map((c) => c.name).slice(0, 3).join(', ')].filter(Boolean).join(' · ');
     if (item.private) { o.private = true; o.poster = null; o.backdrop = null; o.tag = ''; if (this.lib.hasFfmpeg) o.thumb = `/img/${item.id}/thumb`; if (item.type === 'episode') { o.folderId = item.folderId; o.folderPath = item.folderPath || ''; } }
     if (u && item.file) { const p = u.progress[item.id]; if (p) o.progress = { pos: p.pos, dur: p.dur, done: !!p.done }; }
     if (full) {
-      o.plot = item.plot; o.cast = item.cast || []; o.tagline = item.tagline || ''; o.hasTrailer = !!item.trailer;
+      o.plot = item.plot; o.cast = item.cast || []; o.studio = item.studio || ''; o.released = item.released || ''; o.identifiedBy = item.ident?.src || ''; o.tagline = item.tagline || ''; o.hasTrailer = !!item.trailer;
       if (item.file) Object.assign(o, this.media(item));
       if (item.type === 'show' && item.private && item.root) o.folder = this.folderView(item.root, profile);
       if (item.type === 'show') {

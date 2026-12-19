@@ -24,7 +24,7 @@ RUN gcc -O2 -c lf-translate.c -Iinclude -Iggml/include -o lf.o \
 FROM node:22-alpine
 ARG WITH_FFMPEG=1
 # apk upgrade: start from the latest security fixes every build
-RUN apk upgrade --no-cache && apk add --no-cache openssl && if [ "$WITH_FFMPEG" = "1" ]; then apk add --no-cache ffmpeg; \
+RUN apk upgrade --no-cache && apk add --no-cache openssl && if [ "$WITH_FFMPEG" = "1" ]; then apk add --no-cache ffmpeg tesseract-ocr tesseract-ocr-data-eng; \
       if [ "$(apk --print-arch)" = "x86_64" ]; then apk add --no-cache intel-media-driver libva-utils || true; fi; fi
 COPY --from=speech /lf-translate /usr/local/bin/lf-translate
 WORKDIR /app

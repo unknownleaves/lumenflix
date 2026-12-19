@@ -1,5 +1,7 @@
 'use strict';
 const IONICE = (() => { try { require('child_process').execFileSync('ionice', ['-c', '3', 'true'], { stdio: 'ignore' }); return true; } catch { return false; } })();
+// Picks the most typical frame of the next ~50 (not a black or half-faded one), then scales it for a sharp tile.
+const THUMB_VF = "thumbnail=50,scale='min(640,iw)':-2";
 // Library scanner: walks media folders, parses names + .nfo files, finds artwork and subtitles.
 // Only stat()s files on rescans; ffprobe runs once per new file, one at a time, at low priority.
 const fs = require('fs');
@@ -226,7 +228,7 @@ class Library {
     const it = {
       id: id(fileInfo.key), type: 'movie', lib: lib.name, title: nfo.title || ty.title, year: nfo.year || ty.year,
       plot: nfo.plot || '', genres: nfo.genres || [], rating: nfo.rating || '', runtime: nfo.runtime || null,
-      cast: nfo.cast || [], tags: nfo.tags || [], tagline: nfo.tagline || '', poster, backdrop, file: fileInfo, subs, added
+      cast: nfo.cast || [], tags: nfo.tags || [], tagline: nfo.tagline || '', poster, backdrop, file: fileInfo, subs, added, nfoTitle: !!nfo.title
     };
     items.set(it.id, it);
   }
@@ -294,12 +296,12 @@ class Library {
     for (const it of this.items.values()) {
       if (!it.file) continue;
       const p = probes[it.file.key];
-      if (!p || p.mtime !== it.file.mtime || p.ver !== 2) this.probeQ.push(it.id);
+      if (!p || p.mtime !== it.file.mtime || p.ver !== 3) this.probeQ.push(it.id);
       if (!it.private && (it.type === 'episode' || it.type === 'video' || (it.type === 'movie' && !it.poster && !it.backdrop)) && !it.thumb && !fs.existsSync(this.thumbPath(it))) this.thumbQ.push(it.id);
     }
     this.pump();
   }
-  thumbPath(it) { return path.join(this.store.dir, 'cache', 'thumbs', id(it.file.key + it.file.mtime) + '.jpg'); }
+  thumbPath(it) { return path.join(this.store.dir, 'cache', 'thumbs', id(it.file.key + it.file.mtime + ':v2') + '.jpg'); }
   // Background work (reading new files, thumbnails): lowest processor priority and, where available, disk access
   // only when nothing else needs the disk, so it never makes playback stutter. { fast: true } for things the
   // player is waiting on (like finding where to start after a jump).
@@ -320,10 +322,11 @@ class Library {
       while (this.probeQ.length) {
         const it = this.items.get(this.probeQ.shift()); if (!it) continue;
         const out = await this.run('ffprobe', ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', it.file.path]);
-        const p = { mtime: it.file.mtime, ver: 2, dur: 0, v: null, a: [], s: [] };
+        const p = { mtime: it.file.mtime, ver: 3, dur: 0, v: null, a: [], s: [], title: '' };
         try {
           const j = JSON.parse(out);
           p.dur = +j.format.duration || 0;
+          p.title = String(j.format.tags?.title || j.format.tags?.TITLE || '').slice(0, 200);   // title written inside the file
           for (const s of j.streams) {
             const tg = s.tags || {};
             if (s.codec_type === 'video' && !p.v && s.disposition?.attached_pic !== 1) {
@@ -350,11 +353,14 @@ class Library {
       while (this.thumbQ.length) {
         const it = this.items.get(this.thumbQ.shift()); if (!it) continue;
         const dur = it.probe?.dur || 600;
-        await this.run('ffmpeg', ['-v', 'quiet', '-y', '-ss', String(Math.floor(dur * 0.15)), '-i', it.file.path, '-frames:v', '1', '-vf', 'scale=480:-2', '-q:v', '5', this.thumbPath(it)], 30000);
+        // Best of ~2 seconds of frames (skips black, blurred and mid-fade frames), at a size that stays sharp on TVs
+        const out = this.thumbPath(it);
+        await this.run('ffmpeg', ['-v', 'quiet', '-y', '-ss', String(Math.floor(dur * 0.15)), '-i', it.file.path, '-frames:v', '1', '-vf', THUMB_VF, '-q:v', '4', out], 60000);
+        if (!fs.existsSync(out)) await this.run('ffmpeg', ['-v', 'quiet', '-y', '-ss', String(Math.min(60, Math.floor(dur * 0.05))), '-i', it.file.path, '-frames:v', '1', '-vf', "scale='min(640,iw)':-2", '-q:v', '4', out], 30000);
       }
       this.busy.thumb = false;
     }
   }
 }
 
-module.exports = { Library, id };
+module.exports = { Library, id, THUMB_VF };

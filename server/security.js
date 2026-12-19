@@ -98,7 +98,7 @@ function sameOrigin(req) {
 const cookieFlags = (req) => `Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000${req.socket.encrypted || String(req.headers['x-forwarded-proto'] || '').includes('https') ? '; Secure' : ''}`;
 
 // ---------- outbound requests: only to the places Lumenflix is meant to talk to ----------
-const IMAGE_HOSTS = ['mzstatic.com', 'tvmaze.com', 'myanimelist.net', 'tmdb.org', 'metahub.space'];
+const IMAGE_HOSTS = ['mzstatic.com', 'tvmaze.com', 'myanimelist.net', 'tmdb.org', 'metahub.space', 'theporndb.net', 'metadataapi.net'];
 const imageHostOK = (u) => { try { const x = new URL(u); return x.protocol === 'https:' && IMAGE_HOSTS.some((h) => x.hostname === h || x.hostname.endsWith('.' + h)); } catch { return false; } };
 // Live TV sources: a network tuner or IPTV address, never a file inside the container or a cloud-metadata address
 function streamURLOK(u) {

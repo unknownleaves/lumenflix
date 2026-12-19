@@ -330,3 +330,4 @@ dl.info dt{color:var(--muted)}dl.info dd{margin:0;overflow-wrap:anywhere}
 .heropv{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .9s;pointer-events:none}
 .heropv.on{opacity:1}
 @media (prefers-reduced-motion:reduce){.heropv{display:none}}
+.badge.imdb{background:#F5C518;color:#000;border-color:#F5C518;font-weight:700;text-decoration:none}

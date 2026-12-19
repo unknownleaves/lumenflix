@@ -457,7 +457,7 @@ on(/^\/title\/(\w+)$/, async (m, q) => {
   render(`<section class="thero" style="${bgStyle}"><div class="in">
       ${it.private ? `<div class="thumb hide-phone" style="--c:${bg};--f:${fg};width:320px;flex:0 0 320px"><span class="ph-title">${esc(it.title)}</span>${imgTag(it.thumb)}</div>` : `<div class="poster hide-phone" style="--c:${bg};--f:${fg}"><span class="ph-kind">${kindLabel(it)}</span><span class="ph-title">${esc(it.title)}</span>${imgTag(it.poster)}</div>`}
       <div class="stack" style="flex:1 1 480px;gap:16px"><h1>${esc(it.title)}</h1>
-        <div class="meta" style="color:var(--soft)">${meta.map((x) => `<span>${esc(x)}</span>`).join('<span>·</span>')}${v ? `<span class="badge">${esc(vidLabel(v))}</span>` : ''}${it.vr?.label ? `<span class="badge" style="border-color:var(--accent);color:var(--accent)">${esc(it.vr.label)}</span>` : ''}${it.tag ? `<span class="tag">${esc(it.tag)}</span>` : ''}</div>
+        <div class="meta" style="color:var(--soft)">${meta.map((x) => `<span>${esc(x)}</span>`).join('<span>·</span>')}${v ? `<span class="badge">${esc(vidLabel(v))}</span>` : ''}${it.vr?.label ? `<span class="badge" style="border-color:var(--accent);color:var(--accent)">${esc(it.vr.label)}</span>` : ''}${it.tag ? `<span class="tag">${esc(it.tag)}</span>` : ''}${it.imdb ? `<a class="badge imdb" href="https://www.imdb.com/title/${encodeURIComponent(it.imdb)}/" target="_blank" rel="noopener noreferrer" aria-label="Open on IMDb${it.imdbRating ? ', rated ' + esc(it.imdbRating) : ''}">IMDb${it.imdbRating ? ' ' + esc(it.imdbRating) : ''}</a>` : ''}${it.studio || it.released ? `<span>${esc([it.studio, it.released].filter(Boolean).join(' · '))}</span>` : ''}</div>
         ${it.tagline ? `<p class="soft" style="margin:0;font-style:italic">${esc(it.tagline)}</p>` : ''}
         <div class="row-h" style="margin-top:6px">
           <a class="btn primary" href="${playHref}">${I.play()}${esc(playLabel)}</a>
@@ -475,7 +475,7 @@ on(/^\/title\/(\w+)$/, async (m, q) => {
           <div class="thumb" style="--c:${bg};--f:${fg}"><span class="ph-title" style="font-size:16px">${it.private ? '' : 'E' + e.episode}</span>${imgTag(e.thumb)}${pct ? `<div class="bar"><i style="width:${pct}%"></i></div>` : ''}</div>
           <div class="t"><b>${it.private ? '' : e.episode + '. '}${esc(e.title)}</b><span class="muted" style="font-size:13px">${esc(fmtRun(e.runtime))}${p?.done ? ' · Watched' : ''}</span>${e.plot ? `<p>${esc(e.plot)}</p>` : ''}</div></a>`; }).join('')}</div></section>` : ''}
       ${it.cast?.length ? `<section class="stack"><h2 style="font-size:22px">Cast</h2><div class="cast">${it.cast.slice(0, 10).map((c) => `<div class="person"><span class="face" aria-hidden="true">${esc(c.name.split(' ').map((x) => x[0]).slice(0, 2).join(''))}</span><span>${esc(c.name)}</span>${c.role ? `<span class="muted" style="font-size:13px">${esc(c.role)}</span>` : ''}</div>`).join('')}</div></section>` : ''}
-      ${S.me.admin && !it.private && (it.type === 'movie' || it.type === 'show') ? `<p class="muted" style="margin:0;font-size:14px">Wrong poster or details? Rename the ${it.type === 'show' ? 'show\u2019s folder' : 'file or its folder'} to the exact title and year, e.g. <code>${esc(it.type === 'show' ? 'Northbound (2023)' : 'The Long Harbour (2024)')}</code>, and it updates on the next scan. <button class="btn small" id="refreshinfo" style="margin-left:6px">Refresh info</button>${S.server.translateOn && it.type === 'movie' ? ' <button class="btn small" id="trbtn">Foreign-language subtitles</button>' : ''}</p>` : ''}
+      ${S.me.admin && !it.private && (it.type === 'movie' || it.type === 'show') ? `<p class="muted" style="margin:0;font-size:14px">Wrong poster or details? Rename the ${it.type === 'show' ? 'show\u2019s folder' : 'file or its folder'} to the exact title and year, e.g. <code>${esc(it.type === 'show' ? 'Northbound (2023)' : 'The Long Harbour (2024)')}</code>, and it updates on the next scan. <button class="btn small" id="refreshinfo" style="margin-left:6px">Refresh info</button>${it.type === 'movie' ? ' <button class="btn small" id="settitle">Set the title</button>' : ''}${it.identifiedBy ? ` <span style="font-size:13px">Title found by: ${esc(it.identifiedBy)}</span>` : ''}${S.server.translateOn && it.type === 'movie' ? ' <button class="btn small" id="trbtn">Foreign-language subtitles</button>' : ''}</p>` : ''}
       ${S.me.admin && S.profiles.length > 1 ? `<p class="muted" style="margin:0;font-size:14px">Not for everyone? <button class="btn small" id="hidefor">${I.lock(15)}Hide from profiles…</button></p>` : ''}
       ${it.similar?.length ? `<section class="rowsec"><div class="rowhead"><h2 style="font-size:22px">More like this</h2></div><div class="scroller">${it.similar.map((s) => posterCard(s)).join('')}</div></section>` : ''}
     </div>
@@ -507,6 +507,11 @@ on(/^\/title\/(\w+)$/, async (m, q) => {
     await api('/api/block/' + it.id, { method: 'PUT', body: { profiles: picked } });
     toast(picked.length ? `Hidden from ${picked.length} profile${picked.length > 1 ? 's' : ''}` : 'Visible to everyone again');
   });
+  $('#settitle')?.addEventListener('click', async () => {
+    const t = prompt('The movie\u2019s real title (add the year in brackets if you know it, e.g. Heat (1995))', it.title); if (!t) return;
+    const m = t.trim().match(/^(.*?)\s*\((\d{4})\)$/);
+    await api('/api/identify/' + it.id, { method: 'POST', body: { title: m ? m[1] : t.trim(), year: m ? m[2] : '' } }); toast('Saved. Fetching its poster and cast…'); setTimeout(route, 4000);
+  });
   $('#refreshinfo')?.addEventListener('click', async () => { await post('/api/refresh/' + it.id); toast('Looking it up again…'); setTimeout(route, 4000); });
   bindFolder(it.folder);
   $('#season')?.addEventListener('change', (e) => go(`/title/${it.id}?s=${e.target.value}`, true));
@@ -522,7 +527,7 @@ function folderBody(f) {
       <div class="line"><span>${esc(c.name)}</span><span class="muted">${esc(counts(c))}</span></div></a></div>`).join('')}</div></section>` : ''}
     ${f.videos.length ? `<section class="stack"><h2 style="font-size:24px">Videos</h2><div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(240px,1fr))">${f.videos.map((e) => { const p = e.progress; const pct = p && p.dur ? (p.done ? 100 : 100 * p.pos / p.dur) : 0; const left = p && p.dur && !p.done && p.pos > 30 ? `${Math.max(1, Math.round((p.dur - p.pos) / 60))}m left` : p?.done ? 'Watched' : fmtRun(e.runtime); return `<div class="tilewrap"><button class="favdot ${e.inList ? 'on' : ''}" data-fav="${e.id}" aria-pressed="${!!e.inList}" aria-label="${e.inList ? 'Remove from' : 'Add to'} Favorites: ${esc(e.title)}" title="Favorite">${e.inList ? I.starOn(18) : I.star(18)}</button><a class="wide" href="/watch/${e.id}${p && !p.done && p.pos > 30 ? '?t=' + Math.floor(p.pos) : ''}" aria-label="Play ${esc(e.title)}">
       <div class="thumb" style="--c:${bg};--f:${fg}"><span class="ph-title" style="font-size:16px">${esc(e.title)}</span>${imgTag(e.thumb)}${pct ? `<div class="bar"><i style="width:${pct}%"></i></div>` : ''}</div>
-      <div class="line"><span>${esc(e.title)}</span><span class="muted">${esc(left || '')}</span></div></a></div>`; }).join('')}</div></section>` : ''}
+      <div class="line"><span>${esc(e.title)}</span><span class="muted">${esc(left || '')}</span></div>${e.sub ? `<div class="muted" style="font-size:13px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(e.sub)}</div>` : ''}</a></div>`; }).join('')}</div></section>` : ''}
     ${f.pictures.length ? `<section class="stack"><h2 style="font-size:24px">Pictures</h2><div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px">${f.pictures.map((p, n) => `<button class="pic" data-pic="${n}" aria-label="View picture ${esc(p.name)}" style="aspect-ratio:1;border:none;padding:0;border-radius:10px;overflow:hidden;background:${bg};cursor:pointer;position:relative">${imgTag(p.thumb, p.name).replace('<img ', '<img style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover" ')}</button>`).join('')}</div></section>` : ''}
     ${!f.folders.length && !f.videos.length && !f.pictures.length ? `<div class="empty">This folder is empty.</div>` : ''}`;
 }
@@ -1361,6 +1366,16 @@ on(/^\/settings$/, async () => {
         <button class="btn" id="savetmdb">Save key</button><button class="btn" id="refreshall">Refresh all info</button></div>
       <p class="muted" style="margin:10px 0 0;font-size:13px">Your own <code>poster.jpg</code> and <code>.nfo</code> files always win over what\u2019s found online. Get a free key at themoviedb.org › Settings › API.</p>
     </section>
+    <section class="panel stack" style="gap:0"><h2 style="font-size:22px">Finding the real title</h2>
+      <p class="muted" style="margin:0 0 10px;font-size:14px">For movies whose file name is wrong. Lumenflix identifies the video itself (its file fingerprint, the title written inside the file, or the title shown on screen), then fetches the poster, cast and IMDb rating. It never recognises faces. Anything it can\u2019t find keeps its current name, and you can set a title by hand on its page.</p>
+      <div class="row-h" style="padding:10px 0 14px;align-items:flex-end">
+        <label class="field" style="flex:1 1 300px">OpenSubtitles key (free; exact matches by file fingerprint)<input id="oskey" class="input" value="${esc(s.osKey || '')}" placeholder="Paste your OpenSubtitles API key" autocomplete="off"></label>
+        <button class="btn" id="saveos">Save key</button></div>
+      ${s.ocrAvailable ? sw('ocrTitles', s.ocrTitles !== false, 'Read the title on screen', 'When nothing else works, reads the opening title cards of a few frames. Accepted only when a catalogue has that title with the same running time. Runs slowly in the background.') : ''}
+      <div style="padding-top:14px;border-top:1px solid var(--line)"><h3 style="font-size:17px;margin:0 0 6px">Private sections</h3>
+      ${sw('adultLookup', !!s.adultLookup, 'Look up published adult scenes', 'Off by default. Sends only each file\u2019s fingerprint (no names, no pictures) to ThePornDB. Matches give the scene title, studio, the performer names the studio credits, and the studio\u2019s cover picture, which is kept in memory only. Home videos and anything unpublished are never in there and keep their names.')}
+      <div class="row-h" style="padding-top:10px;align-items:flex-end"><label class="field" style="flex:1 1 300px">ThePornDB API token<input id="tpdbkey" class="input" value="${esc(s.tpdbKey || '')}" placeholder="Paste your ThePornDB API token" autocomplete="off"></label><button class="btn" id="savetpdb">Save token</button></div></div>
+    </section>
     <section class="panel stack"><h2 style="font-size:22px">Live TV</h2><p class="muted" style="margin:0;font-size:14px">Paste the channel list (M3U) address from your TV tuner, e.g. <code>http://192.168.1.50/lineup.m3u</code> for an HDHomeRun. Live TV needs ffmpeg and plays with converted sound.</p>
       <div class="row-h"><input id="m3u" class="input" style="flex:1 1 320px" value="${esc(s.liveM3u)}" placeholder="http://…/lineup.m3u" aria-label="Live TV channel list address"><button class="btn" id="savem3u">Save</button></div></section>
     <section class="panel stack" style="gap:0"><div class="row-h"><h2 style="font-size:22px">Profiles &amp; parental controls</h2><span class="spacer"></span><a class="btn small" href="/profiles?manage=1">Manage profiles</a></div>
@@ -1429,6 +1444,8 @@ on(/^\/settings$/, async () => {
   });
   for (const id of ['maxConverting', 'scanMinutes']) $('#' + id)?.addEventListener('change', async (e) => { await api('/api/settings', { method: 'PUT', body: { [id]: +e.target.value } }); toast('Saved'); });
   $('#scan')?.addEventListener('click', async () => { await post('/api/scan'); toast('Scanning your folders…'); setTimeout(loadState, 3000); });
+  $('#saveos')?.addEventListener('click', async () => { await api('/api/settings', { method: 'PUT', body: { osKey: $('#oskey').value } }); toast('Saved. Checking file fingerprints…'); });
+  $('#savetpdb')?.addEventListener('click', async () => { await api('/api/settings', { method: 'PUT', body: { tpdbKey: $('#tpdbkey').value } }); toast('Saved'); });
   $('#savetmdb')?.addEventListener('click', async () => { await api('/api/settings', { method: 'PUT', body: { tmdbKey: $('#tmdb').value } }); toast('Saved. Looking titles up again with TMDB…'); });
   $('#refreshall')?.addEventListener('click', async () => { await post('/api/refresh-all'); toast('Looking up every title again. Posters will update over the next few minutes.'); });
   $('#savem3u')?.addEventListener('click', async () => { await api('/api/settings', { method: 'PUT', body: { liveM3u: $('#m3u').value } }); toast('Saved. Channels appear in New & Hot.'); });

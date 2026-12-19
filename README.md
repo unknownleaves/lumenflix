@@ -150,6 +150,20 @@ Lumenflix is built to be safe to reach through a remote link, as long as you set
 
 **The Android app** stores no password. Signing in gives the phone its own random key, kept encrypted by Android's hardware keystore; the server stores only a fingerprint of it, so a copy of the server's files can't be used to sign in. Each phone can be signed out from Settings. At home the app only accepts your NAS's own certificate (pinned when you sign in); away it uses normal https checks. It never loads other websites inside the app, asks for no camera, location or contacts access, and is excluded from phone backups. One-time connect links expire after 10 minutes and work once; the app always asks before using one.
 
+## Finding the real title, cast and IMDb rating
+
+When a movie's file name is wrong (`disk1_track03.mp4`, `movie_final.mkv`), Lumenflix works out what the video actually is. It identifies the video itself and never recognises faces.
+
+1. **File fingerprint.** Add a free OpenSubtitles API key in Settings › *Finding the real title*. Each file's fingerprint (its size plus a hash of its first and last 64 KB) is checked against OpenSubtitles' list of known releases. An exact match gives the title, year and IMDb id. Only the fingerprint is sent.
+2. **The title written inside the file**, when there is one, checked against the movie catalogues.
+3. **The title on screen.** A few frames from the opening minutes (and the end credits) are read with tesseract. A title read this way is used only if a catalogue lists it with the same running time (within 12%).
+
+After that, the usual lookup fetches the poster, cast, plot and **IMDb rating**, and the title page links to IMDb. Anything that can't be identified keeps its current name. An admin can also type the right title on its page (**Set the title**). Your own `.nfo` titles always win.
+
+**Thumbnails** for episodes and videos come from the most typical of about 50 frames (not a black or half-faded one), at 640 px wide.
+
+**Private sections (opt-in, off by default).** Turn on *Look up published adult scenes* and add a ThePornDB API token. Each file's fingerprint is checked against ThePornDB's list of published studio scenes. A match gives the scene title, studio, release date, the performer names the studio credits, and the studio's cover picture. The cover is kept in memory only, never written to disk. Home videos and anything unpublished aren't in that database, so they keep their names. Turning the switch off brings the original names back.
+
 ## Foreign-language subtitles
 
 English movies with a scene in another language get English subtitles for just those lines, automatically:

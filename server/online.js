@@ -15,7 +15,7 @@ const { imageHostOK } = require('./security');
 const UA = 'Lumenflix/1.0 (self-hosted media server)';
 const RETRY_MISS = 7 * 86400000;   // title not found anywhere: look again in a week (or after a rename)
 const RETRY_ERR = 30 * 60000;       // a service was down or refused: try again in 30 minutes
-const META_V = 2;                   // bump to re-check old results
+const META_V = 3;                   // bump to re-check old results (3: IMDb ids and ratings)
 const norm = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/&/g, 'and').replace(/[^a-z0-9]+/g, ' ').trim();
 const strip = (h) => String(h || '').replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/\s+/g, ' ').trim();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -52,7 +52,7 @@ class Online {
       const m = meta[this.key(it)];
       if (m && !m.miss) this.apply(it, m);
       if (!this.on) continue;
-      if (!m || m.v !== META_V && m.miss || (m.miss && Date.now() - m.at > (m.err ? RETRY_ERR : RETRY_MISS)) || (m.src !== 'tmdb' && this.tmdb && !m.triedTmdb)) this.enqueue(it.id);
+      if (!m || m.v !== META_V || (m.miss && Date.now() - m.at > (m.err ? RETRY_ERR : RETRY_MISS)) || (m.src !== 'tmdb' && this.tmdb && !m.triedTmdb)) this.enqueue(it.id);
     }
     this.pump();
   }
@@ -61,6 +61,7 @@ class Online {
   refreshAll() { this.store.set('meta', {}); for (const it of this.lib.items.values()) this.clear(it); this.afterScan(); }
   clear(it) {
     for (const k of ['poster', 'backdrop']) if (it['_online_' + k]) { it[k] = null; delete it['_online_' + k]; }
+    if (!it.ident) delete it.imdb; delete it.imdbRating;
     for (const k of it._onlineFields || []) it[k] = Array.isArray(it[k]) ? [] : (k === 'runtime' || k === 'year' ? null : '');
     it._onlineFields = [];
   }
@@ -70,6 +71,7 @@ class Online {
     const filled = [];
     const fill = (k, v) => { if (v == null || (Array.isArray(v) && !v.length) || v === '') return; const cur = it[k]; if (cur == null || cur === '' || (Array.isArray(cur) && !cur.length)) { it[k] = v; filled.push(k); } };
     fill('plot', m.plot); fill('genres', m.genres); fill('rating', m.rating); fill('runtime', m.runtime); fill('cast', m.cast); fill('year', m.year); fill('tagline', m.tagline);
+    if (m.imdb) it.imdb = m.imdb; if (m.imdbRating) it.imdbRating = m.imdbRating;
     it._onlineFields = filled;
     if (!it.poster && m.poster) { it.poster = this.local(m.poster); it._online_poster = true; }
     if (!it.backdrop && m.backdrop) { it.backdrop = this.local(m.backdrop); it._online_backdrop = true; }
@@ -88,6 +90,12 @@ class Online {
     const i = p.indexOf('#'); if (i < 0) return p;
     const file = p.slice(0, i), url = p.slice(i + 1);
     if (fs.existsSync(file)) return file;
+    const buf = await this.fetchImage(url); if (!buf) return null;
+    fs.writeFileSync(file + '.tmp', buf); fs.renameSync(file + '.tmp', file);
+    return file;
+  }
+  // Download a picture into memory (private sections use this so nothing about them is written to disk).
+  async fetchImage(url) {
     if (!this.on) return null;
     try {
       // Only download pictures from the known poster services, over https, following redirects only to them too
@@ -101,8 +109,7 @@ class Online {
       if (!r || !r.ok || !/^image\//.test(r.headers.get('content-type') || '')) return null;
       const buf = Buffer.from(await r.arrayBuffer());
       if (buf.length < 500 || buf.length > 15e6) return null;
-      fs.writeFileSync(file + '.tmp', buf); fs.renameSync(file + '.tmp', file);
-      return file;
+      return buf;
     } catch { return null; }
   }
 
@@ -150,7 +157,7 @@ class Online {
     ].filter(Boolean);
     const errors = [];
     for (const src of sources) {
-      try { const m = await src(); if (m && (m.poster || m.plot)) { if (movie && !m.rating && m.src !== 'itunes' && !errors.length) { const r = await this.itunes(it).catch(() => null); if (r?.rating) m.rating = r.rating; } return m; } }
+      try { const m = await src(); if (m && (m.poster || m.plot)) { if (movie && !m.rating && m.src !== 'itunes' && !errors.length) { const r = await this.itunes(it).catch(() => null); if (r?.rating) m.rating = r.rating; } await this.addImdb(m, it, movie ? 'movie' : 'series'); return m; } }
       catch (e) { errors.push(e.message); }
     }
     if (errors.length) throw new Error(errors.join('; '));   // a source was down: try again later rather than "not found"
@@ -166,7 +173,7 @@ class Online {
     const d = (x.id ? (await this.get(`${base}/meta/${kind}/${encodeURIComponent(x.id)}.json`).catch(() => null))?.meta : null) || x;
     const big = (u) => (u ? String(u).replace('/poster/small/', '/poster/medium/') : null);
     return {
-      src: 'cinemeta', title: d.name || x.name, year: yr(d) || yr(x), plot: strip(d.description || ''),
+      src: 'cinemeta', imdb: /^tt\d+$/.test(x.id || '') ? x.id : null, imdbRating: d.imdbRating || '', title: d.name || x.name, year: yr(d) || yr(x), plot: strip(d.description || ''),
       genres: (d.genres || d.genre || []).filter((g) => typeof g === 'string'), rating: '',
       runtime: parseInt(d.runtime, 10) || null,
       cast: (d.cast || []).filter((c) => typeof c === 'string').slice(0, 12).map((name) => ({ name })),
@@ -228,6 +235,35 @@ class Online {
       poster: x.images?.jpg?.large_image_url || x.images?.jpg?.image_url || null, backdrop: null
     };
   }
+  // ---- IMDb id and rating ----
+  // The IMDb id comes from TMDB or Cinemeta (Cinemeta is built on IMDb). The rating is read from Cinemeta by id.
+  async addImdb(m, it, kind) {
+    if (!m.imdb && it.imdb) m.imdb = it.imdb;
+    if (!m.imdb && m.src !== 'cinemeta') { const c = await this.cinemeta({ ...it, title: m.title || it.title, year: m.year || it.year }, kind).catch(() => null); if (c?.imdb && sim(c.title, m.title || it.title) >= 0.9) { m.imdb = c.imdb; m.imdbRating = c.imdbRating; } }
+    if (m.imdb && !m.imdbRating) { const d = await this.get(`https://v3-cinemeta.strem.io/meta/${kind}/${m.imdb}.json`).catch(() => null); m.imdbRating = d?.meta?.imdbRating || ''; }
+  }
+  // Is there really a title called this, with about this running time? Used to check a title found inside a
+  // file or read off the screen. strict: on-screen text must match the title closely.
+  async verify(title, mins, kind = 'movie', strict = false) {
+    const it = { title, year: null, type: kind, lib: '', episodeIds: [] };
+    const need = strict ? 0.9 : 0.8;
+    const okTime = (rt) => !mins || !rt || Math.abs(rt - mins) / mins <= 0.12;
+    const tries = [this.tmdb && (() => this.tmdbMovieSearch(title)), () => this.cinemeta(it, 'movie')].filter(Boolean);
+    for (const t of tries) {
+      const m = await t().catch(() => null);
+      if (!m || sim(m.title, title) < need) continue;
+      if (strict && !(mins && m.runtime)) continue;          // on-screen text needs a running time to confirm it
+      if (!okTime(m.runtime)) continue;
+      return { title: m.title, year: m.year || null, imdb: m.imdb || null, tmdb: m.tmdb || null };
+    }
+    return null;
+  }
+  async tmdbMovieSearch(title) {
+    const s = await this.tget('/search/movie', { query: title, include_adult: 'false' });
+    const x = this.best(s?.results, { title, year: null }, (r) => [r.title, r.original_title], () => null); if (!x) return null;
+    const d = await this.tget(`/movie/${x.id}`, { append_to_response: 'external_ids' });
+    return { title: d.title, year: +String(d.release_date || '').slice(0, 4) || null, runtime: d.runtime || null, imdb: d.imdb_id || null, tmdb: d.id };
+  }
   // ---- TMDB (optional free key; best quality) ----
   tmdbUrl(p, q = {}) {
     const k = this.tmdb; const u = new URL('https://api.themoviedb.org/3' + p);
@@ -236,15 +272,19 @@ class Online {
   }
   async tget(p, q = {}) { const { u, h } = this.tmdbUrl(p, q); for (const [a, b] of Object.entries(q)) u.searchParams.set(a, b); return this.get(u.toString(), h); }
   async tmdbMovie(it) {
+    if (it.tmdbId) { const d = await this.tget(`/movie/${+it.tmdbId}`, { append_to_response: 'credits,release_dates,external_ids' }).catch(() => null); if (d?.id) return this.tmdbMovieOut(d); }
     const s = await this.tget('/search/movie', { query: it.title, include_adult: 'false', ...(it.year ? { year: it.year } : {}) });
     let x = this.best(s?.results, it, (r) => [r.title, r.original_title], (r) => +String(r.release_date || '').slice(0, 4) || null);
     if (!x && it.year) { const s2 = await this.tget('/search/movie', { query: it.title }); x = this.best(s2?.results, it, (r) => [r.title, r.original_title], (r) => +String(r.release_date || '').slice(0, 4) || null); }
     if (!x) return null;
-    const d = await this.tget(`/movie/${x.id}`, { append_to_response: 'credits,release_dates' });
+    const d = await this.tget(`/movie/${x.id}`, { append_to_response: 'credits,release_dates,external_ids' });
+    return this.tmdbMovieOut(d);
+  }
+  tmdbMovieOut(d) {
     const us = d.release_dates?.results?.find((r) => r.iso_3166_1 === 'US');
     const cert = us?.release_dates?.map((r) => r.certification).find(Boolean) || '';
     return {
-      src: 'tmdb', title: d.title, year: +String(d.release_date || '').slice(0, 4) || null, plot: d.overview || '', tagline: d.tagline || '',
+      src: 'tmdb', imdb: d.imdb_id || d.external_ids?.imdb_id || null, title: d.title, year: +String(d.release_date || '').slice(0, 4) || null, plot: d.overview || '', tagline: d.tagline || '',
       genres: (d.genres || []).map((g) => g.name), rating: cert, runtime: d.runtime || null,
       cast: (d.credits?.cast || []).slice(0, 12).map((c) => ({ name: c.name, role: c.character })),
       poster: d.poster_path ? 'https://image.tmdb.org/t/p/w500' + d.poster_path : null, backdrop: d.backdrop_path ? 'https://image.tmdb.org/t/p/w1280' + d.backdrop_path : null
@@ -255,7 +295,7 @@ class Online {
     let x = this.best(s?.results, it, (r) => [r.name, r.original_name], (r) => +String(r.first_air_date || '').slice(0, 4) || null);
     if (!x && it.year) { const s2 = await this.tget('/search/tv', { query: it.title }); x = this.best(s2?.results, it, (r) => [r.name, r.original_name], (r) => +String(r.first_air_date || '').slice(0, 4) || null); }
     if (!x) return null;
-    const d = await this.tget(`/tv/${x.id}`, { append_to_response: 'aggregate_credits,content_ratings' });
+    const d = await this.tget(`/tv/${x.id}`, { append_to_response: 'aggregate_credits,content_ratings,external_ids' });
     const cert = d.content_ratings?.results?.find((r) => r.iso_3166_1 === 'US')?.rating || '';
     const episodes = {};
     const seasons = [...new Set(it.episodeIds.map((e) => this.lib.get(e)?.season).filter((n) => n != null))].slice(0, 30);
@@ -265,7 +305,7 @@ class Online {
       await sleep(150);
     }
     return {
-      src: 'tmdb', title: d.name, year: +String(d.first_air_date || '').slice(0, 4) || null, plot: d.overview || '', tagline: d.tagline || '',
+      src: 'tmdb', imdb: d.external_ids?.imdb_id || null, title: d.name, year: +String(d.first_air_date || '').slice(0, 4) || null, plot: d.overview || '', tagline: d.tagline || '',
       genres: (d.genres || []).map((g) => g.name), rating: cert, runtime: d.episode_run_time?.[0] || null,
       cast: (d.aggregate_credits?.cast || []).slice(0, 12).map((c) => ({ name: c.name, role: c.roles?.[0]?.character })),
       poster: d.poster_path ? 'https://image.tmdb.org/t/p/w500' + d.poster_path : null, backdrop: d.backdrop_path ? 'https://image.tmdb.org/t/p/w1280' + d.backdrop_path : null, episodes
