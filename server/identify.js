@@ -7,15 +7,18 @@
 //  2. The title written inside the file (container "title" tag), checked against the web catalogues.
 //  3. Words on screen: a few frames from the opening minutes are read with tesseract (title cards, opening
 //     credits). A candidate is accepted only if a catalogue has that title with a running time that matches.
-//  4. Adult sections (opt-in, off by default): the same fingerprint is looked up in ThePornDB, which lists
-//     published studio scenes with the names the studio credits. Unpublished/home videos are never in there,
-//     so they keep the name already given to them.
+//  4. Adult sections (opt-in, off by default): ThePornDB, which lists published studio scenes with the names the
+//     studio credits. Tried in order: the file fingerprint; a JAV code (like ABP-123) in the file name or on screen;
+//     a scene title read on screen; the studio watermark on screen + the folder's name + the exact running time.
+//     Unpublished/home videos are never in there, so they keep the name already given to them.
+//  Private sections also get a cast from their folder names (folders named after who's in them), with each name's
+//  published profile photo when ThePornDB lists that exact name (opt-in, pictures kept in memory only).
 // Anything not found keeps the name it already had. Results are kept per file, so renaming or replacing a file
 // looks it up again.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawn } = require('child_process');
+const { sim, norm } = require('./online');
 
 const UA = 'Lumenflix v1.0';
 const RETRY_MISS = 30 * 86400000, RETRY_ERR = 60 * 60000;
@@ -38,6 +41,22 @@ function osHash(file) {
   } catch { return null; } finally { if (fd != null) try { fs.closeSync(fd); } catch {} }
 }
 
+// JAV product codes: ABP-123, SSIS-001, FC2-PPV-1234567 ...
+const JAV = /\b(FC2[- ]?PPV[- ]?\d{5,8}|[A-Z]{2,6}[- ]?\d{2,5})\b/;
+function javCode(text) {
+  const m = String(text || '').toUpperCase().replace(/_/g, '-').match(JAV); if (!m) return null;
+  const c = m[1].replace(/\s/g, '-'); if (/^(MP|HD|SD|UHD|FHD|VR|H|X|S|E|CH|PART|CD|DVD|AVC|HEVC|AAC|DTS|AC|DDP|WEB|IMG|VID|DSC|MOV|PXL|DJI|GOPR|GH|CLIP|SCENE|REC|TRIM|SNAP|SCREEN|CAM|FILE|VIDEO|EP|SEASON)-?\d/.test(c)) return null;  // camera and video jargon, not a code
+  return /-/.test(c) ? c : c.replace(/^([A-Z]+)(\d+)$/, '$1-$2');
+}
+// Folder names that read like a person's name (1-4 words, letters only), not "Favorites" or "2024".
+const NOT_A_NAME = /^(videos?|clips?|favou?rites?|new|misc|other|others|unsorted|collection|best|top|part|vr|4k|hd|uhd|jav|onlyfans|fansly|manyvids|amateur|compilations?|scenes?|movies?|downloads?|private|mystery|love|content|old|archive|temp|tmp|various)$/i;
+function personName(s) {
+  s = String(s || '').replace(/[._]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!s || s.length > 40 || /\d/.test(s) || NOT_A_NAME.test(s)) return null;
+  if (!/^[\p{L}][\p{L}\p{M}'’. -]*$/u.test(s)) return null;
+  const w = s.split(' '); if (w.length > 4) return null;
+  return s;
+}
 // Lines of on-screen text that could be a title: mostly letters, 1-7 words, not credits boilerplate.
 const JUNK = /\b(presents?|production|productions|pictures|films?|studios?|starring|directed|produced|written|music|edited|casting|executive|copyright|rated|in association|a film by|subtitles?|www|http)\b/i;
 function titleCandidates(texts) {
@@ -60,6 +79,8 @@ class Identify {
     this.store = store; this.lib = lib; this.online = online; this.log = log;
     this.q = []; this.queued = new Set(); this.busy = false;
     this.ocr = hasCmd('tesseract');
+    this.pq = []; this.pbusy = false;
+    if (!store.get('people')) store.set('people', {});
     this.stats = { found: 0, missed: 0, adultFound: 0, lastError: '' };
     if (!store.get('idents')) store.set('idents', {});
   }
@@ -80,11 +101,12 @@ class Identify {
   // After every scan (before posters are looked up): put back what was found earlier, queue the rest.
   afterScan() {
     const ids = this.store.get('idents');
+    this.folderCast();
     for (const it of this.lib.items.values()) {
-      if (!this.wants(it)) continue;
-      const r = ids[this.fkey(it)];
-      if (r && !r.miss) this.apply(it, r);
-      if (this.stale(it, r)) this.enqueue(it.id);
+      if (!it.file) continue;
+      const want = this.wants(it), r = ids[this.fkey(it)];
+      if (r && !r.miss && (want || r.src === 'set by you')) this.apply(it, r);   // titles you set stay, even with look-ups off
+      if (want && this.stale(it, r)) this.enqueue(it.id);
     }
     this.pump();
   }
@@ -99,14 +121,29 @@ class Identify {
   enqueue(id) { if (!this.queued.has(id)) { this.queued.add(id); this.q.push(id); } }
   forget(it) { delete this.store.get('idents')[this.fkey(it)]; this.store.save('idents'); this.enqueue(it.id); this.pump(); }
 
+  // Folders named after who's in them: every video gets those names as its cast (the show page too).
+  folderCast() {
+    const on = this.s.folderCast !== false;
+    for (const it of this.lib.items.values()) {
+      if (!it.private || (it.type !== 'episode' && it.type !== 'show')) continue;
+      const show = it.type === 'show' ? it : this.lib.get(it.showId);
+      const names = !on ? [] : [show?.title, ...(it.type === 'episode' ? String(it.folderPath || '').split(' / ') : [])].map(personName).filter(Boolean);
+      it.folderCast = [...new Set(names)];
+      it.cast = it.folderCast.map((name) => ({ name, from: 'folder' }));
+      if (this.adultOn) for (const n of it.folderCast) this.wantPhoto(n);
+    }
+    this.pumpPhotos();
+  }
   apply(it, r) {
     if (r.kind === 'adult') {
       if (!it.private) return;
       if (r.title) it.title = r.title;
-      it.cast = (r.performers || []).map((name) => ({ name }));
+      const seen = new Set();
+      it.cast = [...(r.performers || []), ...(r.src === 'set by you' ? [] : it.folderCast || [])].filter((n) => { const k = norm(n); if (seen.has(k)) return false; seen.add(k); return true; }).map((name) => ({ name }));
+      if (this.adultOn) for (const c of it.cast) this.wantPhoto(c.name);
       it.studio = r.studio || ''; it.released = r.date || '';
       if (r.image) it.remoteThumb = r.image;
-      it.ident = { src: 'theporndb' };
+      it.ident = { src: r.src === 'set by you' ? r.src : 'ThePornDB' + (r.how ? ' (' + r.how + ')' : '') };
       return;
     }
     if (it.private) return;
@@ -211,22 +248,87 @@ class Identify {
   }
 
   // ---------- adult sections (opt-in) ----------
-  async adult(it) {
-    const h = osHash(it.file.path); if (!h) return null;
-    const r = await fetch(`https://api.theporndb.net/scenes/hash/${h}`, { headers: { Authorization: 'Bearer ' + this.tpdbKey, Accept: 'application/json', 'User-Agent': UA }, signal: AbortSignal.timeout(15000) });
+  async tpdb(p) {
+    const r = await fetch('https://api.theporndb.net' + p, { headers: { Authorization: 'Bearer ' + this.tpdbKey, Accept: 'application/json', 'User-Agent': UA }, signal: AbortSignal.timeout(15000) });
     if (r.status === 404) return null;
-    if (r.status === 401 || r.status === 403) throw new Error('ThePornDB refused the key');
+    if (r.status === 401 || r.status === 403) throw new Error('ThePornDB refused the token');
+    if (r.status === 429) throw new Error('ThePornDB: too many requests, trying later');
     if (!r.ok) throw new Error(`HTTP ${r.status} from ThePornDB`);
     const j = await r.json().catch(() => null);
-    const d = Array.isArray(j?.data) ? (j.data.length === 1 ? j.data[0] : null) : j?.data;
-    if (!d?.title) return null;
+    return j?.data ?? null;
+  }
+  sceneOut(d, how) {
     const img = d.poster || d.image || d.background?.full || d.posters?.full || null;
     return {
-      kind: 'adult', src: 'theporndb', title: String(d.title).slice(0, 200), date: d.date || '',
+      kind: 'adult', src: 'theporndb', how, title: String(d.title).slice(0, 200), date: d.date || '',
       studio: d.site?.name || '', performers: (d.performers || []).map((p) => p.name || p.parent?.name).filter(Boolean).slice(0, 12),
       image: typeof img === 'string' && /^https:\/\//.test(img) ? img : null
     };
   }
+  async adult(it) {
+    const list = (x) => (Array.isArray(x) ? x : x ? [x] : []).filter((d) => d?.title);
+    const secs = it.probe?.dur || 0;
+    const sameLength = (d) => secs && +d.duration > 0 && Math.abs(+d.duration - secs) <= Math.max(5, secs * 0.02);
+    // 1. the file's fingerprint
+    const h = osHash(it.file.path);
+    if (h) { const l = list(await this.tpdb(`/scenes/hash/${h}`)); if (l.length === 1) return this.sceneOut(l[0], 'file fingerprint'); }
+    // 2. a JAV code in the file name
+    const byCode = async (code, how) => {
+      const roughly = (d) => !secs || !(+d.duration > 0) || Math.abs(+d.duration - secs) <= secs * 0.1;   // a trimmed copy can be a little shorter
+      const l = list(await this.tpdb(`/jav?parse=${encodeURIComponent(code)}`)).filter((d) => [d.external_id, d.title, d.slug].some((x) => javCode(x) === code) && roughly(d));
+      return l.length === 1 ? this.sceneOut(l[0], how) : null;
+    };
+    const fileCode = javCode(path.basename(it.file.path));
+    if (fileCode) { const r = await byCode(fileCode, 'code in the file name'); if (r) return r; }
+    // 3-4. what's written on screen
+    if (!this.ocrOn) return null;
+    const texts = await this.readFrames(it);
+    const codes = [...new Set(texts.map(javCode).filter(Boolean))].filter((c) => c !== fileCode).slice(0, 3);
+    for (const c of codes) { const r = await byCode(c, 'code on screen'); if (r) return r; await sleep(400); }
+    const cands = titleCandidates(texts);
+    for (const c of cands) {
+      const l = list(await this.tpdb(`/scenes?parse=${encodeURIComponent(c)}`));
+      const hit = l.filter((d) => sim(d.title, c) >= 0.9 && (!secs || !+d.duration || sameLength(d)));
+      if (hit.length === 1) return this.sceneOut(hit[0], 'title on screen');
+      // a studio's watermark: that studio's scenes with this folder's name, and exactly this running time
+      const who = (it.folderCast || [])[0];
+      if (who && secs) {
+        const l2 = list(await this.tpdb(`/scenes?parse=${encodeURIComponent(c + ' ' + who)}`)).filter((d) => sim(d.site?.name || '', c) >= 0.8 && sameLength(d)
+          && (d.performers || []).some((p) => norm(p.name || p.parent?.name) === norm(who)));
+        if (l2.length === 1) return this.sceneOut(l2[0], 'studio watermark, name and running time');
+      }
+      await sleep(400);
+    }
+    return null;
+  }
+
+  // ---------- published profile photos for names (opt-in, ThePornDB) ----------
+  wantPhoto(name) {
+    const k = norm(name); if (!k) return;
+    const p = this.store.get('people')[k];
+    if (p && (!p.miss || Date.now() - p.at < RETRY_MISS)) return;
+    if (!this.pq.includes(name)) this.pq.push(name);
+  }
+  photoOf(name) { const p = this.adultOn ? this.store.get('people')[norm(name)] : null; return p && !p.miss ? p.img : null; }
+  async pumpPhotos() {
+    if (this.pbusy || !this.adultOn) return;
+    this.pbusy = true;
+    try {
+      while (this.pq.length && this.adultOn) {
+        const name = this.pq.shift(), k = norm(name), people = this.store.get('people');
+        try {
+          const l = await this.tpdb(`/performers?q=${encodeURIComponent(name)}`);
+          // only an exact match of the name (or one of their listed other names)
+          const hits = (Array.isArray(l) ? l : []).filter((p) => norm(p.name) === k || (p.aliases || p.extras?.aliases || []).some((a) => norm(typeof a === 'string' ? a : a?.name) === k));
+          const p = hits.length === 1 ? hits[0] : hits.find((x) => norm(x.name) === k && hits.filter((y) => norm(y.name) === k).length === 1);
+          const img = p && [p.image, p.face, p.thumbnail, p.posters?.[0]?.url].find((u) => typeof u === 'string' && /^https:\/\//.test(u));
+          people[k] = img ? { img, at: Date.now() } : { miss: true, at: Date.now() };
+        } catch (e) { people[k] = { miss: true, err: true, at: Date.now() - RETRY_MISS + RETRY_ERR }; this.stats.lastError = `photo for ${name}: ${e.message}`; }
+        this.store.save('people');
+        await sleep(1200);
+      }
+    } finally { this.pbusy = false; }
+  }
 }
 
-module.exports = { Identify, osHash, titleCandidates };
+module.exports = { Identify, osHash, titleCandidates, javCode, personName };

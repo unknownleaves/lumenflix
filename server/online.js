@@ -15,7 +15,7 @@ const { imageHostOK } = require('./security');
 const UA = 'Lumenflix/1.0 (self-hosted media server)';
 const RETRY_MISS = 7 * 86400000;   // title not found anywhere: look again in a week (or after a rename)
 const RETRY_ERR = 30 * 60000;       // a service was down or refused: try again in 30 minutes
-const META_V = 3;                   // bump to re-check old results (3: IMDb ids and ratings)
+const META_V = 4;                   // bump to re-check old results (3: IMDb ids and ratings, 4: cast photos)
 const norm = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/&/g, 'and').replace(/[^a-z0-9]+/g, ' ').trim();
 const strip = (h) => String(h || '').replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/\s+/g, ' ').trim();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -217,7 +217,7 @@ class Online {
     return {
       src: 'tvmaze', title: x.name, year: +String(x.premiered || '').slice(0, 4) || null, plot: strip(x.summary), genres: x.genres || [],
       rating: '', runtime: x.averageRuntime || x.runtime || null,
-      cast: (full._embedded?.cast || []).slice(0, 12).map((c) => ({ name: c.person?.name, role: c.character?.name })).filter((c) => c.name),
+      cast: (full._embedded?.cast || []).slice(0, 12).map((c) => ({ name: c.person?.name, role: c.character?.name, img: c.person?.image?.medium || null })).filter((c) => c.name),
       poster: x.image?.original || x.image?.medium || null, backdrop: back?.resolutions?.original?.url || null, episodes
     };
   }
@@ -286,7 +286,7 @@ class Online {
     return {
       src: 'tmdb', imdb: d.imdb_id || d.external_ids?.imdb_id || null, title: d.title, year: +String(d.release_date || '').slice(0, 4) || null, plot: d.overview || '', tagline: d.tagline || '',
       genres: (d.genres || []).map((g) => g.name), rating: cert, runtime: d.runtime || null,
-      cast: (d.credits?.cast || []).slice(0, 12).map((c) => ({ name: c.name, role: c.character })),
+      cast: (d.credits?.cast || []).slice(0, 12).map((c) => ({ name: c.name, role: c.character, img: c.profile_path ? 'https://image.tmdb.org/t/p/w185' + c.profile_path : null })),
       poster: d.poster_path ? 'https://image.tmdb.org/t/p/w500' + d.poster_path : null, backdrop: d.backdrop_path ? 'https://image.tmdb.org/t/p/w1280' + d.backdrop_path : null
     };
   }
@@ -307,10 +307,10 @@ class Online {
     return {
       src: 'tmdb', imdb: d.external_ids?.imdb_id || null, title: d.name, year: +String(d.first_air_date || '').slice(0, 4) || null, plot: d.overview || '', tagline: d.tagline || '',
       genres: (d.genres || []).map((g) => g.name), rating: cert, runtime: d.episode_run_time?.[0] || null,
-      cast: (d.aggregate_credits?.cast || []).slice(0, 12).map((c) => ({ name: c.name, role: c.roles?.[0]?.character })),
+      cast: (d.aggregate_credits?.cast || []).slice(0, 12).map((c) => ({ name: c.name, role: c.roles?.[0]?.character, img: c.profile_path ? 'https://image.tmdb.org/t/p/w185' + c.profile_path : null })),
       poster: d.poster_path ? 'https://image.tmdb.org/t/p/w500' + d.poster_path : null, backdrop: d.backdrop_path ? 'https://image.tmdb.org/t/p/w1280' + d.backdrop_path : null, episodes
     };
   }
 }
 
-module.exports = { Online };
+module.exports = { Online, sim, norm };

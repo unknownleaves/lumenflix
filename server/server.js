@@ -36,6 +36,7 @@ const lib = new Library(store, parseLibs(), log);
 const cat = new Catalog(lib, store);
 const online = new Online(store, lib, log);
 const ident = new Identify(store, lib, online, log);
+cat.photoOf = (name) => ident.photoOf(name);
 const devices = new Devices(store, () => store.get('settings').secret);
 let certFp = '';   // fingerprint of the secure address's certificate, so the app can recognise this server at home
 const APP_URL = 'https://github.com/unknownleaves/lumenflix/releases/latest/download/Lumenflix.apk';
@@ -491,10 +492,10 @@ route('PUT', '/api/settings', async (req, res, { profile }) => {
   if ('remoteAddress' in b) { const v = String(b.remoteAddress || '').trim().replace(/\/+$/, ''); if (v && !/^https:\/\/[a-z0-9.-]+(:\d+)?$/i.test(v)) return fail(res, 400, 'Use an https address, e.g. https://app-8787-yourname.us14.ugdocker.link'); s.remoteAddress = v; }
   // Keys are kept only in the server's settings file and are never sent back in full.
   for (const k of ['tmdbKey', 'osKey', 'tpdbKey']) if (k in b && !String(b[k]).startsWith('••••')) { const v = String(b[k] || '').trim(); if (/[^\x21-\x7e]/.test(v)) return fail(res, 400, 'That key has characters a key never has'); s[k] = v.slice(0, 400); }
-  for (const k of ['adultLookup', 'ocrTitles']) if (k in b) s[k] = !!b[k];
+  for (const k of ['adultLookup', 'ocrTitles', 'folderCast']) if (k in b) s[k] = !!b[k];
   store.save('settings');
   if ('onlineMeta' in b || 'tmdbKey' in b) online.afterScan();
-  if (['osKey', 'tpdbKey', 'adultLookup', 'ocrTitles'].some((k) => k in b)) lib.scan();
+  if (['osKey', 'tpdbKey', 'adultLookup', 'ocrTitles', 'folderCast'].some((k) => k in b)) lib.scan();
   json(res, pubSettings());
 });
 // ---- foreign-language subtitles made on the NAS (admins) ----
@@ -637,6 +638,20 @@ route('GET', '/img/:id/at', async (req, res, { profile, params, q }) => {
     atCache.set(ck, buf); if (atCache.size > 400) atCache.delete(atCache.keys().next().value);
     send(res, 200, buf, 'image/jpeg', { 'Cache-Control': 'private, max-age=86400' });
   } finally { atBusy--; }
+});
+// Cast photos: movies' from TMDB/TVmaze (saved like posters); private sections' from ThePornDB (memory only).
+route('GET', '/img/:id/cast/:n', async (req, res, { profile, params }) => {
+  const it = lib.get(params.id); const c = it?.cast?.[+params.n];
+  if (!it || !c || !(it.private ? privateOk(profile, it) : canPlay(profile, it) || cat.canSee(it, profile))) return fail(res, 404, 'Not found');
+  const url = it.private ? ident.photoOf(c.name) : c.img; if (!url) return fail(res, 404, 'No image');
+  if (it.private) {
+    const k = 'person:' + url; let b = memThumbs.get(k);
+    if (!b) { b = await online.fetchImage(url); if (b) { memThumbs.set(k, b); while (memThumbs.size > 300) memThumbs.delete(memThumbs.keys().next().value); } }
+    return b ? send(res, 200, b, 'image/jpeg', { 'Cache-Control': 'private, no-store' }) : fail(res, 404, 'No image');
+  }
+  const p = await online.ensureImage(online.local(url));
+  if (!p || !fs.existsSync(p)) return fail(res, 404, 'No image');
+  serveFile(req, res, p, null, { cache: 'private, max-age=86400' });
 });
 route('GET', '/img/:id/:kind', async (req, res, { profile, params }) => {
   const it = lib.get(params.id) || lib.nodes.get(params.id) || lib.pics.get(params.id); if (!it) return fail(res, 404, 'Not found');

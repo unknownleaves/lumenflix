@@ -162,7 +162,17 @@ After that, the usual lookup fetches the poster, cast, plot and **IMDb rating**,
 
 **Thumbnails** for episodes and videos come from the most typical of about 50 frames (not a black or half-faded one), at 640 px wide.
 
-**Private sections (opt-in, off by default).** Turn on *Look up published adult scenes* and add a ThePornDB API token. Each file's fingerprint is checked against ThePornDB's list of published studio scenes. A match gives the scene title, studio, release date, the performer names the studio credits, and the studio's cover picture. The cover is kept in memory only, never written to disk. Home videos and anything unpublished aren't in that database, so they keep their names. Turning the switch off brings the original names back.
+**Cast with photos.** Movies and shows show their cast with photos from TMDB or TVmaze.
+
+**Private sections.** Each video has its own page, like a movie. If your folders are named after who's in them, those names become the cast (Settings › *Folder names are who's in the videos*). Names like "Favorites" or "2024" are skipped.
+
+Turn on *Look up published adult scenes and profile photos* and add a ThePornDB API token to go further (off by default). Lumenflix then looks for each video in ThePornDB's list of published scenes, in this order:
+- the file fingerprint;
+- a JAV code (like `ABP-123`) in the file name or on screen;
+- a scene title read on screen;
+- a studio watermark on screen, together with the folder's name and the exact running time.
+
+A match gives the real title, studio, date, the names the studio credits and the studio's cover. Each folder name gets the published profile photo of exactly that name. Faces are never used to identify anyone. Only fingerprints, codes, on-screen text and folder names are sent, never pictures. Photos and covers are kept in memory only. Unpublished and home videos keep their names. Admins can fix a name or cast by hand (**Edit name & cast**).
 
 ## Foreign-language subtitles
 

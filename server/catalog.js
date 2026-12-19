@@ -73,7 +73,7 @@ class Catalog {
     if (item.private) { o.private = true; o.poster = null; o.backdrop = null; o.tag = ''; if (this.lib.hasFfmpeg) o.thumb = `/img/${item.id}/thumb`; if (item.type === 'episode') { o.folderId = item.folderId; o.folderPath = item.folderPath || ''; } }
     if (u && item.file) { const p = u.progress[item.id]; if (p) o.progress = { pos: p.pos, dur: p.dur, done: !!p.done }; }
     if (full) {
-      o.plot = item.plot; o.cast = item.cast || []; o.studio = item.studio || ''; o.released = item.released || ''; o.identifiedBy = item.ident?.src || ''; o.tagline = item.tagline || ''; o.hasTrailer = !!item.trailer;
+      o.plot = item.plot; o.cast = (item.cast || []).map((c, n) => ({ name: c.name, role: c.role || '', img: (item.private ? this.photoOf?.(c.name) : c.img) ? `/img/${item.id}/cast/${n}` : null })); o.studio = item.studio || ''; o.released = item.released || ''; o.identifiedBy = item.ident?.src || ''; o.tagline = item.tagline || ''; o.hasTrailer = !!item.trailer;
       if (item.file) Object.assign(o, this.media(item));
       if (item.type === 'show' && item.private && item.root) o.folder = this.folderView(item.root, profile);
       if (item.type === 'show') {

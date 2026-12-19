@@ -109,7 +109,9 @@ dl.info{margin:0;display:grid;grid-template-columns:auto 1fr;gap:12px 20px;font-
 dl.info dt{color:var(--muted)}dl.info dd{margin:0;overflow-wrap:anywhere}
 .cast{display:flex;flex-wrap:wrap;gap:20px}
 .person{width:104px;display:flex;flex-direction:column;align-items:center;gap:6px;text-align:center;font-size:14px}
-.person .face{width:80px;height:80px;border-radius:40px;background:#1E1E22;display:flex;align-items:center;justify-content:center;font-family:var(--display);font-size:24px;color:var(--muted)}
+.person .face{width:80px;height:80px;border-radius:40px;background:#1E1E22;display:flex;align-items:center;justify-content:center;font-family:var(--display);font-size:24px;color:var(--muted);position:relative;overflow:hidden}
+.person .face img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:50% 20%}
+.person:hover .face{box-shadow:0 0 0 2px var(--accent)}
 .eps{display:flex;flex-direction:column}
 .ep{display:flex;gap:18px;align-items:center;padding:14px 0;border-top:1px solid var(--line);min-width:0}
 .ep .thumb{flex:0 0 220px;width:220px}
