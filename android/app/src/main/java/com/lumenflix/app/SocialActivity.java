@@ -30,6 +30,15 @@ import android.widget.TextView;
  */
 public class SocialActivity extends Activity {
     static final String X_URL = "url";
+    private static final String[] SITES = { "instagram.com", "x.com", "twitter.com", "onlyfans.com", "fansly.com", "manyvids.com", "tiktok.com",
+        "threads.net", "bsky.app", "reddit.com", "linktr.ee", "snapchat.com", "facebook.com" };
+    /** Pages that belong in the profile viewer rather than the phone's browser. */
+    static boolean isSocial(Uri u) {
+        String h = u.getHost(); if (h == null) return false;
+        h = h.toLowerCase(java.util.Locale.US);
+        for (String d : SITES) if (h.equals(d) || h.endsWith("." + d)) return true;
+        return false;
+    }
     private WebView web;
 
     @Override protected void onCreate(Bundle saved) {

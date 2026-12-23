@@ -714,6 +714,11 @@ public class MainActivity extends Activity {
                     if (u.getPath() != null && u.getPath().startsWith("/app/play/")) { playNative(u); return true; }
                     return false;
                 }
+                // A model's pages (Instagram, X, OnlyFans...) always open in the built-in profile viewer, however the page asked for them.
+                if ("https".equals(u.getScheme()) && SocialActivity.isSocial(u)) {
+                    Intent i = new Intent(MainActivity.this, SocialActivity.class); i.putExtra(SocialActivity.X_URL, u.toString()); startActivity(i);
+                    return true;
+                }
                 if ("https".equals(u.getScheme()) || "http".equals(u.getScheme())) {
                     try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (Exception ignored) {}
                 }
