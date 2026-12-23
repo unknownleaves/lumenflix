@@ -1,7 +1,7 @@
 // Lumenflix ⇄ Lumen VR Player bridge.
 // Draws a <video> through Lumen VR Player's WebGL renderer so it can be zoomed, viewed in 3D or VR,
 // looked around (drag, wheel, pinch, phone motion) and played in a headset (WebXR).
-// The zoom / look-around / gyro / pinch logic is ported from lumen-vr-player src/app.js (MIT).
+// The zoom / look-around / gyro / pinch logic is ported from lumen-vr-player src/app.js.
 // Loaded only when a video needs it, so ordinary playback stays as light as before.
 import { Renderer } from './gl.js';
 import { XRPlayer } from './xr.js';

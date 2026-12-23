@@ -1,5 +1,7 @@
 # Lumenflix
 
+> **Lumenflix is not open source. All rights reserved.** You need the owner's written permission before you use, share or sell it. To ask, [open an issue](https://github.com/unknownleaves/lumenflix/issues). See [LICENSE](LICENSE).
+
 A light, private streaming app for the videos on your UGREEN NAS. It works in any web browser: TV, phone, tablet or computer.
 
 - **Light on resources.** It plays your files exactly as they are whenever the device can, so the NAS does almost no work. It uses about 60–90 MB of memory and has no database and no outside libraries.
@@ -110,7 +112,7 @@ You need a UGREEN NAS that runs **UGOS Pro** (the DXP series). GitHub builds the
 
 ## Zoom, 3D and VR
 
-Lumenflix uses the renderer from **[Lumen VR Player](https://github.com/unknownleaves/lumen-vr-player)** (MIT, in `public/vr/`). It only loads when a video needs it, so normal playback stays as light as before.
+Lumenflix uses the renderer from **[Lumen VR Player](https://github.com/unknownleaves/lumen-vr-player)** (in `public/vr/`). It only loads when a video needs it, so normal playback stays as light as before.
 
 - **Zoom any video:** scroll, pinch, or press `+` / `−`. Drag to move around the zoomed picture. Press `0` or tap the `150% ✕` chip to go back.
 - **VR videos** (360°, 180°/VR180, 180° fisheye, flat or 3D): drag to look around and scroll or pinch to zoom. On a phone, use **Look by moving the phone**. Press `R` to recenter.
@@ -201,3 +203,7 @@ Apple's browsers are stricter than Chrome: they can't play MKV files, and they w
 - Picking a different audio track in an MKV file uses sound conversion.
 - With converted streams, seeking restarts the stream at the new point. This is normal.
 - Embedded picture-based subtitles (PGS from Blu-ray rips) can't be shown. Text subtitles (SRT, ASS, VTT) work.
+
+## Licence
+
+Copyright © 2026 unknownleaves. All rights reserved. Lumenflix is proprietary software. Using, copying, changing, sharing or selling it needs the owner's written permission, and unauthorised use may lead to legal action: see [LICENSE](LICENSE). Third-party components keep their own licences.

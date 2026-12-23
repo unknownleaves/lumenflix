@@ -1,4 +1,4 @@
-// From Lumen VR Player (https://github.com/unknownleaves/lumen-vr-player @ 31e66c4), src/gl.js: MIT License, (c) 2026 Lumen VR Player contributors. Copied unchanged.
+// From Lumen VR Player (https://github.com/unknownleaves/lumen-vr-player @ 31e66c4), src/gl.js: (c) 2026 unknownleaves, all rights reserved, see LICENSE. Copied unchanged.
 // WebGL2 rendering pipeline:
 //   video frame ─► (optional AI texture) ─► EASU edge-adaptive upscale ─► RCAS sharpen ─► projection (flat / 360 / 180 / fisheye, mono / SBS / TB)
 // The EASU + RCAS passes follow the published algorithm of AMD FidelityFX Super Resolution 1.0 (MIT licensed).

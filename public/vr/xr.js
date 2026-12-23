@@ -1,4 +1,4 @@
-// From Lumen VR Player (https://github.com/unknownleaves/lumen-vr-player @ 31e66c4), src/xr.js: MIT License, (c) 2026 Lumen VR Player contributors. Copied unchanged.
+// From Lumen VR Player (https://github.com/unknownleaves/lumen-vr-player @ 31e66c4), src/xr.js: (c) 2026 unknownleaves, all rights reserved, see LICENSE. Copied unchanged.
 // WebXR headset playback (OpenXR runtimes: SteamVR, Meta Quest Link / Air Link, WMR, Pico, Varjo…).
 import { multiply, invert, stripTranslation, rotY, yawFromQuat } from './math.js';
 

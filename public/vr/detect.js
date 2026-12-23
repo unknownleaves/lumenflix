@@ -1,4 +1,4 @@
-// From Lumen VR Player (https://github.com/unknownleaves/lumen-vr-player @ 31e66c4), src/detect.js: MIT License, (c) 2026 Lumen VR Player contributors. Copied unchanged.
+// From Lumen VR Player (https://github.com/unknownleaves/lumen-vr-player @ 31e66c4), src/detect.js: (c) 2026 unknownleaves, all rights reserved, see LICENSE. Copied unchanged.
 // Guess a video's VR layout from common filename tags and its aspect ratio.
 // projection: 'flat' | 'equi360' | 'equi180' | 'fisheye180'
 // stereo:     'mono' | 'sbs' | 'tb'

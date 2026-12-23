@@ -1,4 +1,4 @@
-// From Lumen VR Player (https://github.com/unknownleaves/lumen-vr-player @ 31e66c4), src/math.js: MIT License, (c) 2026 Lumen VR Player contributors. Copied unchanged.
+// From Lumen VR Player (https://github.com/unknownleaves/lumen-vr-player @ 31e66c4), src/math.js: (c) 2026 unknownleaves, all rights reserved, see LICENSE. Copied unchanged.
 // Minimal column-major 4x4 matrix helpers (WebGL / WebXR convention).
 
 export function identity() {
