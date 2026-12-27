@@ -30,6 +30,13 @@ final class WebCall {
     private final Handler ui;
     private WebView wv;
     private String loadedOrigin = "";
+    private String ua, defaultUA;
+    /** Look exactly like the visible window (UGREEN's link only lets through the browser you signed in with). null = the app's usual one. */
+    void setUserAgent(String newUA) {
+        if (newUA != null && newUA.equals(ua) || newUA == null && ua == null) return;
+        ua = newUA; loadedOrigin = "";
+        if (wv != null) wv.getSettings().setUserAgentString(ua != null ? ua : defaultUA);
+    }
     private boolean loading;
     private int seq;
     private final List<Runnable> waiting = new ArrayList<>();
@@ -52,7 +59,8 @@ final class WebCall {
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         s.setSupportMultipleWindows(false);
         s.setSafeBrowsingEnabled(true);
-        s.setUserAgentString(s.getUserAgentString() + " LumenflixApp/" + BuildConfig.VERSION_NAME);
+        if (defaultUA == null) defaultUA = s.getUserAgentString() + " LumenflixApp/" + BuildConfig.VERSION_NAME;
+        s.setUserAgentString(ua != null ? ua : defaultUA);
         wv.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) { return !"https".equals(r.getUrl().getScheme()); }
             @Override public void onPageStarted(WebView v, String url, android.graphics.Bitmap f) { ui.removeCallbacks(settled); }

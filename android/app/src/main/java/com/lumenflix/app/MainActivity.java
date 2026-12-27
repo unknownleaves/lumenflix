@@ -88,13 +88,17 @@ public class MainActivity extends Activity {
     private String appUA = "";
 
     /** UGREEN's own sign-in page only accepts computers: look like desktop Chrome there (and allow pinch-zoom), phone mode again afterwards. */
+    // The PC identity used with UGREEN. It still ends in "LumenflixApp/…" so Lumenflix's pages know they're in the app.
+    private String pcUA() {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("Chrome/([0-9.]+)").matcher(appUA);
+        String ver = m.find() ? m.group(1) : "131.0.0.0";
+        return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + ver + " Safari/537.36 LumenflixApp/" + BuildConfig.VERSION_NAME;
+    }
     private void desktopMode(boolean on) {
         if (web == null) return;
         WebSettings s = web.getSettings();
         if (on) {
-            java.util.regex.Matcher m = java.util.regex.Pattern.compile("Chrome/([0-9.]+)").matcher(appUA);
-            String ver = m.find() ? m.group(1) : "131.0.0.0";
-            s.setUserAgentString("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + ver + " Safari/537.36");
+            s.setUserAgentString(pcUA());
             s.setUseWideViewPort(true); s.setLoadWithOverviewMode(true);
             s.setSupportZoom(true); s.setBuiltInZoomControls(true); s.setDisplayZoomControls(false);
         } else {
@@ -102,6 +106,7 @@ public class MainActivity extends Activity {
             s.setUseWideViewPort(false); s.setLoadWithOverviewMode(false);
             s.setSupportZoom(false); s.setBuiltInZoomControls(false);
         }
+        if (webCall != null) webCall.setUserAgent(on ? pcUA() : null);
     }
     private final List<String> relayLog = new ArrayList<>();   // what the link did, shown when it won't let us in
 
@@ -319,6 +324,7 @@ public class MainActivity extends Activity {
     private Net.Resp call(String method, String url, JSONObject body, String token, String pin, int timeoutMs) throws java.io.IOException {
         if (Net.isHomeUrl(url)) return "GET".equals(method) ? Net.get(url, token, pin, timeoutMs) : Net.post(url, body, token, pin, timeoutMs);
         if (!url.startsWith("https://")) throw new java.io.IOException("Refusing an unsafe address");
+        if (isUgreenLink(Uri.parse(url))) { final String ua = pcUA(); ui.post(() -> webCall.setUserAgent(ua)); }   // same identity UGREEN signed in
         return webCall.call(method, url, body, token, timeoutMs + 4000);
     }
 
@@ -515,6 +521,7 @@ public class MainActivity extends Activity {
         relayFirst = firstPage;
         portalReturns = 0;
         if (web == null) web = makeWebView();
+        if (isUgreenLink(Uri.parse(url))) desktopMode(true);   // UGREEN signs in PCs only; use the same identity from the start
         base = "";
         if (web.getParent() != null) ((ViewGroup) web.getParent()).removeView(web);
         root.removeAllViews();
@@ -625,10 +632,12 @@ public class MainActivity extends Activity {
 
     private void relayPassed() {
         if (relayHost == null) return;
+        boolean ugreen = isUgreenLink(Uri.parse("https://" + relayHost + "/"));
         Runnable d = relayDone; relayHost = null; relayDone = null; relayBar = null;
         if (web.getParent() != null) ((ViewGroup) web.getParent()).removeView(web);
         web.loadUrl("about:blank");
         desktopMode(false);
+        if (ugreen) webCall.setUserAgent(pcUA());   // the checks that follow must look like the browser that signed in
         if (d != null) d.run();
     }
 
@@ -651,8 +660,21 @@ public class MainActivity extends Activity {
         bg.execute(() -> {
             boolean ok = false;
             try { Net.Resp r = call("GET", "https://" + host + "/api/hello", null, null, null, 8000); ok = r.code == 200 && "lumenflix".equals(r.json().optString("app")); } catch (Exception ignored) {}
-            if (!ok) return;
-            ui.post(this::relayPassed);
+            if (ok) { ui.post(this::relayPassed); return; }
+            // The app's own request has no UGREEN sign-in. The page has it, so ask from inside the page as well.
+            ui.post(() -> askPage(host, 0));
+        });
+    }
+
+    private void askPage(final String host, final int tries) {
+        if (relayHost == null || !relayHost.equals(host) || web == null) return;
+        String cur = web.getUrl();
+        if (cur == null || !host.equalsIgnoreCase(Net.hostOf(cur))) return;
+        web.evaluateJavascript("(function(){try{var x=new XMLHttpRequest();x.open('GET','/api/hello',false);x.send();"
+            + "if(x.status!==200)return 'no';var j=JSON.parse(x.responseText);return j&&j.app==='lumenflix'?'yes':'no';}catch(e){return 'no';}})()", r -> {
+            if (relayHost == null || !relayHost.equals(host)) return;
+            if (r != null && r.contains("yes")) { relayEvent("Lumenflix answered inside the page"); relayPassed(); }
+            else if (tries < 4) ui.postDelayed(() -> askPage(host, tries + 1), 2000);
         });
     }
 
@@ -665,6 +687,7 @@ public class MainActivity extends Activity {
         cm.flush();
         if (web == null) web = makeWebView();
         desktopMode(false);
+        if (isUgreenLink(Uri.parse(url))) { web.getSettings().setUserAgentString(pcUA()); webCall.setUserAgent(pcUA()); }   // UGREEN lets through the same browser that signed in
         web.setBackgroundColor(BG);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
         base = url;
