@@ -152,6 +152,27 @@ Lumenflix is built to be safe to reach through a remote link, as long as you set
 
 **The Android app** stores no password. Signing in gives the phone its own random key, kept encrypted by Android's hardware keystore; the server stores only a fingerprint of it, so a copy of the server's files can't be used to sign in. Each phone can be signed out from Settings. At home the app only accepts your NAS's own certificate (pinned when you sign in); away it uses normal https checks. It never loads other websites inside the app, asks for no camera, location or contacts access, and is excluded from phone backups. One-time connect links expire after 10 minutes and work once; the app always asks before using one.
 
+## Smooth playback of every format (MP4, MKV, AVI, and more)
+
+Lumenflix converts as little as possible:
+- **Plays as it is** whatever the device can play.
+- **Repackages** MKV and AVI files that hold H.264 or HEVC. That's a light job: the picture is copied, and the sound is copied too when the device plays it (AAC, or Dolby Digital / Dolby Digital Plus 5.1 on devices that support them).
+- **Converts the picture** only for formats no browser plays, such as DivX/Xvid AVI, WMV and MPEG-2, or HEVC on devices without HEVC support. Turn this on in Settings › *Convert video when needed*.
+
+**Use the NAS's video engine.** On the UGREEN DH4300 Plus (Rockchip RK3588), give the container the chip's video devices, and conversion runs on the chip instead of the processor. It's many times faster, up to full HD, and doesn't stall:
+
+```yaml
+    devices:
+      - /dev/mpp_service:/dev/mpp_service
+      - /dev/rga:/dev/rga
+      - /dev/dma_heap:/dev/dma_heap
+      - /dev/dri:/dev/dri
+```
+
+Settings then shows *Video engine: Rockchip video engine*. Without it, Lumenflix converts on the processor with its fastest settings (720p), so give the container several cores (`cpus: 6.0`).
+
+**Clearer sound.** When surround sound has to become stereo, the dialogue channel is kept at full level, so voices aren't buried under music and effects.
+
 ## Finding the real title, cast and IMDb rating
 
 When a movie's file name is wrong (`disk1_track03.mp4`, `movie_final.mkv`), Lumenflix works out what the video actually is. It identifies the video itself and never recognises faces.

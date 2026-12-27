@@ -24,10 +24,17 @@ services:
       - /volume1/Media/TV:/media/tv:ro
       - /volume1/Family/Videos:/media/home:ro
     # Keep it from ever hogging the NAS:
-    # Intel NAS only (DXP series): uncomment to convert video on the Intel video chip instead of the processor.
-    # Leave commented on ARM models such as the DH4300 Plus, where /dev/dri may not exist.
+    # Convert video on the NAS's video engine instead of its processor (many times faster, no stalling).
+    # UGREEN DH4300 Plus (Rockchip RK3588): uncomment these five lines.
+    # devices:
+    #   - /dev/mpp_service:/dev/mpp_service   # video decoder/encoder
+    #   - /dev/rga:/dev/rga                   # resizing
+    #   - /dev/dma_heap:/dev/dma_heap         # memory the two share
+    #   - /dev/dri:/dev/dri
+    # Intel NAS (DXP series): uncomment just these two lines instead.
     # devices:
     #   - /dev/dri:/dev/dri
+    # Settings › Playback then shows "Video engine: Rockchip video engine" (or Intel).
     # Security hardening: the container can't gain privileges, keeps only the one permission it needs
     # (reading your media whatever its file permissions), and can only write to its data folder and /tmp.
     read_only: true
@@ -40,6 +47,6 @@ services:
     cap_add:
       - DAC_OVERRIDE
     pids_limit: 200
-    mem_limit: 768m
-    cpus: 2.0
+    mem_limit: 1g
+    cpus: 6.0                  # only used while converting; plain playback barely uses the processor
     # Intel NAS with Quick Sync: not needed, Lumenflix avoids video conversion by default.

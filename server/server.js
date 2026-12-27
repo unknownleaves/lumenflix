@@ -122,28 +122,48 @@ function srtToVtt(s) {
 
 // ffmpeg conversion, streamed as fragmented MP4. 'remux' copies the picture (cheap), 'full' re-encodes (expensive).
 // ffmpeg settings shared by the stream (Chrome, Firefox, Android) and HLS (Safari, iPhone, iPad) conversions.
-function convertArgs(input, { t = 0, audio = 0, full = false, live = false, maxW = 1280, src = null, srcA = null, hls = false }) {
+function convertArgs(input, { t = 0, audio = 0, full = false, live = false, maxW = 1280, src = null, srcA = null, hls = false, ac = [], noHwDec = false }) {
   const args = ['-hide_banner', '-loglevel', 'error'];
-  // Output width: normal videos 1280 (1920 with hardware), VR up to 3840 with hardware or 2560 on the processor.
-  const hw = full && lib.hw && !live;
-  // On the processor: 1280 wide for normal videos (fast enough to keep up), 2560 for VR (the app asks 3840 for VR)
-  const w = Math.min(maxW, hw ? 3840 : maxW >= 3840 ? 2560 : 1280, src?.w || 99999);
+  const hwType = full && !live ? lib.hw?.type : null;
+  // Output width: on a video engine up to 1920 (3840 for VR); on the processor 1280 (2560 for VR), fast enough to keep up.
+  const w = Math.min(maxW, hwType ? 3840 : maxW >= 3840 ? 2560 : 1280, src?.w || 99999);
   const h = src?.w && src?.h ? Math.round(w * src.h / src.w / 2) * 2 : 0;
-  if (hw) args.push('-hwaccel', 'vaapi', '-hwaccel_device', lib.hw.dev, '-hwaccel_output_format', 'vaapi');
+  const kbps = w >= 3000 ? 16000 : w >= 1900 ? 6000 : 3500;        // steady bitrate: smooth over Wi-Fi and the remote link
+  // Rockchip: the chip decodes the usual formats itself; older ones (DivX/Xvid, MPEG-2, WMV) are decoded by the processor, which is light for them.
+  const rkDec = hwType === 'rkmpp' && lib.hw.dec && !noHwDec && ['h264', 'hevc', 'vp9', 'av1', 'vp8'].includes(src?.codec) && h;
+  if (hwType === 'vaapi' && h) args.push('-hwaccel', 'vaapi', '-hwaccel_device', lib.hw.dev, '-hwaccel_output_format', 'vaapi');
+  if (rkDec) args.push(...lib.hw.dec.dec);
   // Jumping with the picture copied: t is a keyframe (see keyframeAt). ffmpeg seeks a little early on files with
   // B-frames (most movies) and would land on the keyframe before, seconds too early, so aim just past it and let
   // picture and sound both start at that keyframe (-noaccurate_seek), together.
   if (t > 0 && !full && !live) args.push('-noaccurate_seek', '-ss', (t + 0.15).toFixed(3));
   else if (t > 0) args.push('-ss', String(t));
   if (hls && !live) args.push('-readrate', '2');   // stay a little ahead of playback instead of converting the whole film at once
-  args.push('-protocol_whitelist', live ? 'http,https,tcp,tls,crypto,udp,rtp,rtsp' : 'file', '-i', input, '-map', '0:v:0', '-map', `0:a:${audio}?`, '-sn', '-dn');
-  if (hw && h) args.push('-vf', `scale_vaapi=w=${w}:h=${h}:format=nv12`, '-c:v', 'h264_vaapi', '-qp', '23', '-bf', '0');
-  else if (full) args.push('-c:v', 'libx264', '-preset', (src?.w || 0) * (src?.h || 0) > 2560 * 1440 || w > 1280 ? 'superfast' : 'veryfast', '-crf', '23', '-vf', `scale='min(${w},iw)':-2:flags=fast_bilinear`, '-pix_fmt', 'yuv420p');
-  else { args.push('-c:v', 'copy'); if (src?.codec === 'hevc') args.push('-tag:v', 'hvc1'); }   // Apple devices only play HEVC tagged hvc1
-  // AAC sound (most MKVs) is copied as it is: no quality loss, no work. Anything else becomes stereo AAC.
-  if (srcA?.codec === 'aac' && !live) args.push('-c:a', 'copy'); else args.push('-c:a', 'aac', '-ac', '2', '-b:a', '160k');
+  // AVI and other old files often have broken timestamps: let ffmpeg make them up instead of stalling
+  args.push('-fflags', '+genpts+discardcorrupt', '-protocol_whitelist', live ? 'http,https,tcp,tls,crypto,udp,rtp,rtsp' : 'file', '-i', input, '-map', '0:v:0', '-map', `0:a:${audio}?`, '-sn', '-dn');
+  const rate = ['-b:v', kbps + 'k', '-maxrate', Math.round(kbps * 1.5) + 'k', '-bufsize', kbps * 2 + 'k'];
+  if (hwType === 'vaapi' && h) args.push('-vf', `scale_vaapi=w=${w}:h=${h}:format=nv12`, '-c:v', 'h264_vaapi', '-qp', '23', '-bf', '0');
+  else if (hwType === 'rkmpp' && h) {
+    args.push('-vf', rkDec ? `scale_rkrga=w=${w}:h=${h}:format=nv12${lib.hw.dec.afbc ? ':afbc=1' : ''}` : `scale=${w}:${h}:flags=fast_bilinear,format=nv12`,
+      ...lib.hw.enc, ...rate, '-g', '96', '-profile:v', 'high');
+  } else if (full) {
+    // On the processor: the fastest settings that still look good at this size, so it keeps ahead of playback
+    const big = (src?.w || 0) * (src?.h || 0) > 1920 * 1088 || (src?.bits || 8) > 8 || w > 1280;
+    args.push('-c:v', 'libx264', '-preset', big ? 'ultrafast' : 'superfast', '-crf', '23', ...rate.slice(2), '-g', '96', '-threads', '0',
+      '-vf', `scale='min(${w},iw)':-2:flags=fast_bilinear,format=yuv420p`);
+  } else { args.push('-c:v', 'copy'); if (src?.codec === 'hevc') args.push('-tag:v', 'hvc1'); }   // Apple devices only play HEVC tagged hvc1
+  // Sound: copied when the device plays it (AAC always; Dolby Digital / Plus when this browser says it can), so surround
+  // and quality stay as they are. Otherwise AAC: stereo with the centre (dialogue) channel kept at full level, so voices
+  // aren't drowned by music and effects the way a plain downmix does.
+  const ch = srcA?.ch || srcA?.channels || 2, codec = srcA?.codec;
+  if (!live && (codec === 'aac' || (['ac3', 'eac3'].includes(codec) && ac.includes(codec)))) args.push('-c:a', 'copy');
+  else if (ch > 2) args.push('-af', 'aresample=clev=1.0:slev=0.7:lfe_mix_level=0.35:rematrix_maxval=1.0,aformat=channel_layouts=stereo', '-c:a', 'aac', '-b:a', '192k');
+  else args.push('-c:a', 'aac', '-ac', '2', '-b:a', '160k');
   return args;
 }
+
+// Surround formats the device said it plays (only these two are ever copied as they are)
+const soundOk = (x) => String(x || '').split(',').filter((c) => c === 'ac3' || c === 'eac3');
 function convertAllowed(res, full, profile) {
   const s = store.get('settings');
   if (!lib.hasFfmpeg) { fail(res, 501, 'ffmpeg is not installed on the server'); return false; }
@@ -158,16 +178,26 @@ function convertAllowed(res, full, profile) {
 function convert(req, res, input, opts) {
   const { full = false, live = false, profile } = opts;
   if (!convertAllowed(res, full, profile)) return;
-  const args = [...convertArgs(input, opts), '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-frag_duration', '1000000', 'pipe:1'];
-  const proc = spawn('nice', ['-n', full ? '10' : '5', 'ffmpeg', ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
-  const key = {}; active.convert.set(key, { proc, profile: profile?.id, full, live });
-  let err = ''; proc.stderr.on('data', (d) => { if (err.length < 2000) err += d; });
   res.writeHead(200, { 'Content-Type': 'video/mp4', 'Cache-Control': 'no-store' });
-  proc.stdout.pipe(res);
-  const stop = () => { proc.kill('SIGKILL'); active.convert.delete(key); };
-  res.on('close', stop);
-  proc.on('close', (c) => { active.convert.delete(key); if (c && err) log('ffmpeg:', err.trim().split('\n').pop()); res.end(); });
-  proc.on('error', stop);
+  const key = {}; let proc = null, closed = false;
+  const start = (noHwDec) => {
+    // Dolby sound copied as it is can only be packaged once its first piece has been seen (delay_moov)
+    const dolby = !live && ['ac3', 'eac3'].includes(opts.srcA?.codec) && (opts.ac || []).includes(opts.srcA.codec);
+    const args = [...convertArgs(input, { ...opts, noHwDec }), '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof' + (dolby ? '+delay_moov' : ''), '-frag_duration', '1000000', 'pipe:1'];
+    proc = spawn('nice', ['-n', full && !lib.hw ? '10' : '5', 'ffmpeg', ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+    active.convert.set(key, { proc, profile: profile?.id, full, live });
+    let err = '', sent = 0; proc.stderr.on('data', (d) => { if (err.length < 2000) err += d; });
+    proc.stdout.on('data', (d) => { sent += d.length; if (!res.write(d)) { proc.stdout.pause(); res.once('drain', () => proc.stdout.resume()); } });
+    proc.on('close', (c) => {
+      if (closed) return;
+      // The video engine couldn't read this particular file: start again at once with the processor decoding.
+      if (c && !sent && !noHwDec && full && lib.hw?.type === 'rkmpp') { log('video engine could not decode this file, decoding on the processor:', err.trim().split('\n').pop()); return start(true); }
+      active.convert.delete(key); if (c && err) log('ffmpeg:', err.trim().split('\n').pop()); res.end();
+    });
+    proc.on('error', () => { if (!closed) { active.convert.delete(key); res.end(); } });
+  };
+  res.on('close', () => { closed = true; try { proc?.kill('SIGKILL'); } catch {} active.convert.delete(key); });
+  start(false);
 }
 // HLS for Safari / iPhone / iPad: Apple's players need a playlist of small files they can fetch in pieces,
 // not one endless stream. Segments go to the data folder, a little ahead of playback, and are deleted when you stop.
@@ -179,15 +209,30 @@ function startHLS(req, res, input, opts) {
   if (!convertAllowed(res, full, profile)) return;
   const sid = crypto.randomBytes(9).toString('hex'), dir = path.join(HLS_DIR, sid);
   fs.mkdirSync(dir, { recursive: true });
-  const args = [...convertArgs(input, { ...opts, hls: true }), '-f', 'hls', '-hls_time', '4', '-hls_init_time', '1', '-hls_list_size', '0', '-hls_playlist_type', live ? 'event' : 'event',
+  const hlsArgs = (noHwDec) => [...convertArgs(input, { ...opts, ac: [], hls: true, noHwDec }),   // HLS: always AAC sound
+    '-f', 'hls', '-hls_time', '4', '-hls_init_time', '1', '-hls_list_size', '0', '-hls_playlist_type', live ? 'event' : 'event',
     '-hls_segment_type', 'fmp4', '-hls_fmp4_init_filename', 'init.mp4', '-hls_segment_filename', path.join(dir, 'seg%05d.m4s'), '-hls_flags', 'independent_segments', path.join(dir, 'index.m3u8')];
-  const proc = spawn('nice', ['-n', full ? '10' : '5', 'ffmpeg', ...args], { stdio: ['ignore', 'ignore', 'pipe'] });
+  let proc = spawn('nice', ['-n', full && !lib.hw ? '10' : '5', 'ffmpeg', ...hlsArgs(false)], { stdio: ['ignore', 'ignore', 'pipe'] });
   const key = {};
   const cleanup = () => { try { proc.kill('SIGKILL'); } catch {} active.convert.delete(key); hlsSessions.delete(sid); fs.rm(dir, { recursive: true, force: true }, () => {}); };
   active.convert.set(key, { proc, profile: profile?.id, full, live, cleanup });
   hlsSessions.set(sid, { dir, profile: profile?.id, last: Date.now(), key, proc, cleanup });
-  let err = ''; proc.stderr.on('data', (d) => { if (err.length < 2000) err += d; });
-  proc.on('close', (c) => { active.convert.delete(key); if (c && c !== 255 && err) log('ffmpeg (hls):', err.trim().split('\n').pop()); });
+  const watch = (p, noHwDec) => {
+    let err = ''; p.stderr.on('data', (d) => { if (err.length < 2000) err += d; });
+    p.on('close', (c) => {
+      if (!hlsSessions.has(sid)) return;
+      const made = fs.existsSync(path.join(dir, 'init.mp4'));
+      // The video engine couldn't read this file: start again with the processor decoding (same playlist address)
+      if (c && c !== 255 && !made && !noHwDec && full && lib.hw?.type === 'rkmpp') {
+        log('video engine could not decode this file, decoding on the processor:', err.trim().split('\n').pop());
+        proc = spawn('nice', ['-n', '5', 'ffmpeg', ...hlsArgs(true)], { stdio: ['ignore', 'ignore', 'pipe'] });
+        active.convert.set(key, { proc, profile: profile?.id, full, live, cleanup }); const h = hlsSessions.get(sid); if (h) h.proc = proc;
+        proc.on('error', cleanup); return watch(proc, true);
+      }
+      active.convert.delete(key); if (c && c !== 255 && err) log('ffmpeg (hls):', err.trim().split('\n').pop());
+    });
+  };
+  watch(proc, false);
   proc.on('error', cleanup);
   json(res, { url: `/hls/${sid}/index.m3u8` });
 }
@@ -243,7 +288,7 @@ route('GET', '/api/state', (req, res, { profile }) => json(res, {
   house: !!PASSWORD,
   remoteAddress: profile?.admin ? store.get('settings').remoteAddress || '' : undefined,
   security: { password: !!PASSWORD, remote: SEC.isRemote(req), adminsWithoutPin: store.get('profiles').filter((p) => p.admin && !p.pin).map((p) => p.name), profilesWithoutPin: store.get('profiles').filter((p) => !p.pin && !p.kids).length },
-  convert: { remux: !!store.get('settings').allowRemux && lib.hasFfmpeg, full: !!store.get('settings').allowFullConvert && lib.hasFfmpeg, hw: !!lib.hw }
+  convert: { remux: !!store.get('settings').allowRemux && lib.hasFfmpeg, full: !!store.get('settings').allowFullConvert && lib.hasFfmpeg, hw: !!lib.hw, engine: lib.hw?.name || 'processor', engineFull: !!lib.hw?.dec || lib.hw?.type === 'vaapi', engineNote: profile?.admin && !lib.hw ? (lib.hwNotes || []).slice(-1)[0] || '' : '' }
 }), { open: true });
 
 route('POST', '/api/profiles', async (req, res, { profile }) => {
@@ -739,13 +784,13 @@ route('GET', '/api/seekpoint/:id', async (req, res, { profile, params, q }) => {
 route('GET', '/stream/:id/convert', async (req, res, { profile, params, q }) => {
   const it = lib.get(params.id); if (!it?.file || !canPlay(profile, it)) return fail(res, 404, 'Not found');
   const full = q.get('full') === '1', t0 = Math.max(0, +q.get('t') || 0);
-  convert(req, res, it.file.path, { t: full ? t0 : await keyframeAt(it, t0), audio: +q.get('a') || 0, full: q.get('full') === '1', profile, maxW: Math.max(640, Math.min(3840, +q.get('w') || 1280)), src: it.probe?.v, srcA: it.probe?.a?.[+q.get('a') || 0] });
+  convert(req, res, it.file.path, { t: full ? t0 : await keyframeAt(it, t0), audio: +q.get('a') || 0, full: q.get('full') === '1', profile, maxW: Math.max(640, Math.min(3840, +q.get('w') || 1280)), src: it.probe?.v, srcA: it.probe?.a?.[+q.get('a') || 0], ac: soundOk(q.get('ac')) });
 });
 route('POST', '/stream/:id/hls', async (req, res, { profile, params }) => {
   const it = lib.get(params.id); if (!it?.file || !canPlay(profile, it)) return fail(res, 404, 'Not found');
   const b = await body(req);
   const t0 = Math.max(0, +b.t || 0);
-  startHLS(req, res, it.file.path, { t: b.full ? t0 : await keyframeAt(it, t0), audio: Math.max(0, +b.a || 0), full: !!b.full, profile, maxW: Math.max(640, Math.min(3840, +b.w || 1280)), src: it.probe?.v, srcA: it.probe?.a?.[Math.max(0, +b.a || 0)] });
+  startHLS(req, res, it.file.path, { t: b.full ? t0 : await keyframeAt(it, t0), audio: Math.max(0, +b.a || 0), full: !!b.full, profile, maxW: Math.max(640, Math.min(3840, +b.w || 1280)), src: it.probe?.v, srcA: it.probe?.a?.[Math.max(0, +b.a || 0)], ac: soundOk(b.ac) });
 });
 route('GET', '/hls/:sid/:file', async (req, res, { profile, params }) => {
   const h = hlsSessions.get(params.sid); if (!h || h.profile !== profile.id) return fail(res, 404, 'This stream has ended');

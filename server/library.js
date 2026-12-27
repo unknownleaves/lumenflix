@@ -96,18 +96,42 @@ class Library {
     this.hw = null;
     if (this.hasFfmpeg) await this.detectHardware();
   }
-  // Intel Quick Sync / VAAPI (UGREEN DXP models): convert video on the chip's media engine instead of the processor.
-  // Needs the container to see /dev/dri (see docker-compose). Tested once at startup with a tiny clip.
+  // Converting on the NAS's video engine instead of its processor (many times faster, and the processor stays free):
+  //  - Rockchip RK3588 (UGREEN DH4300 Plus): MPP decodes and encodes, RGA resizes. Needs /dev/mpp_service, /dev/rga,
+  //    /dev/dma_heap and /dev/dri passed to the container (see docker-compose.ugreen.yml).
+  //  - Intel Quick Sync / VAAPI (UGREEN DXP models): needs /dev/dri.
+  // Each is tried once at startup on a tiny clip; the first set of settings that works is used, else the processor.
   async detectHardware() {
-    const dev = process.env.VAAPI_DEVICE || '/dev/dri/renderD128';
-    if (!fs.existsSync(dev)) { this.log('no /dev/dri: video conversion uses the processor'); return; }
     const tmp = path.join(require('os').tmpdir(), 'lf-hwtest.mp4');
-    const run = (args) => new Promise((r) => { const p = spawn('ffmpeg', args, { stdio: 'ignore' }); p.on('error', () => r(false)); p.on('close', (c) => r(c === 0)); });
-    const made = await run(['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=30:duration=1', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', tmp]);
-    const ok = made && await run(['-v', 'error', '-hwaccel', 'vaapi', '-hwaccel_device', dev, '-hwaccel_output_format', 'vaapi', '-i', tmp, '-vf', 'scale_vaapi=w=640:h=360:format=nv12', '-c:v', 'h264_vaapi', '-qp', '24', '-f', 'null', '-']);
-    try { fs.unlinkSync(tmp); } catch {}
-    if (ok) { this.hw = { type: 'vaapi', dev }; this.log(`hardware video conversion available (${dev})`); }
-    else this.log('hardware video conversion not available: using the processor');
+    const run = (args) => new Promise((r) => { const p = spawn('ffmpeg', ['-v', 'error', '-y', ...args], { stdio: ['ignore', 'ignore', 'pipe'] }); let e = ''; p.stderr.on('data', (d) => { if (e.length < 600) e += d; }); p.on('error', () => r(false)); p.on('close', (c) => { if (c && e) this.hwNotes.push(e.trim().split('\n').pop()); r(c === 0); }); });
+    this.hwNotes = [];
+    const made = await run(['-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=30:duration=1', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', tmp]);
+    if (!made) return;
+    try {
+      if (['/dev/mpp_service', '/dev/mpp-service'].some((d) => fs.existsSync(d))) {
+        const encs = [['-c:v', 'h264_rkmpp', '-rc_mode', 'VBR'], ['-c:v', 'h264_rkmpp']];
+        for (const enc of encs) {
+          const out = [...enc, '-b:v', '2M', '-f', 'null', '-'];
+          if (!await run(['-i', tmp, '-vf', 'scale=640:360,format=nv12', ...out])) continue;   // encoding works
+          // decoding and resizing on the chip too (best); else the processor decodes and the chip encodes
+          const decs = [
+            { dec: ['-hwaccel', 'rkmpp', '-hwaccel_output_format', 'drm_prime', '-afbc', 'rga'], afbc: true },
+            { dec: ['-hwaccel', 'rkmpp', '-hwaccel_output_format', 'drm_prime'], afbc: false }
+          ];
+          let dec = null;
+          for (const d of decs) if (await run([...d.dec, '-i', tmp, '-vf', `scale_rkrga=w=640:h=360:format=nv12${d.afbc ? ':afbc=1' : ''}`, ...out])) { dec = d; break; }
+          this.hw = { type: 'rkmpp', name: 'Rockchip video engine', enc, dec };
+          this.log(`hardware video conversion: Rockchip MPP (${dec ? 'decode, resize and encode on the chip' : 'encode on the chip'})`);
+          return;
+        }
+        this.log('Rockchip video engine found but not usable: ' + (this.hwNotes.pop() || 'unknown error') + ' (video conversion uses the processor)');
+      }
+      const dev = process.env.VAAPI_DEVICE || '/dev/dri/renderD128';
+      if (fs.existsSync(dev) && await run(['-hwaccel', 'vaapi', '-hwaccel_device', dev, '-hwaccel_output_format', 'vaapi', '-i', tmp, '-vf', 'scale_vaapi=w=640:h=360:format=nv12', '-c:v', 'h264_vaapi', '-qp', '24', '-f', 'null', '-'])) {
+        this.hw = { type: 'vaapi', name: 'Intel video engine', dev }; this.log(`hardware video conversion available (${dev})`); return;
+      }
+      this.log('no hardware video engine available to the container: video conversion uses the processor');
+    } finally { try { fs.unlinkSync(tmp); } catch {} }
   }
   get(id) { return this.items.get(id); }
   all(type) { return [...this.items.values()].filter((i) => !type || i.type === type); }

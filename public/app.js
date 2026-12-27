@@ -769,7 +769,7 @@ function mountPlayer(it, startT, from) {
           <button class="pib" id="pfull" aria-label="Full screen">${I.full(24)}</button>
         </div></div></div></div>`;
   const pl = $('#pl'), v = $('#v'), seek = $('#seek');
-  const modeText = () => ({ direct: 'Direct play · no converting', remux: plan.why === 'container' && it.audio?.[P.audio]?.codec === 'aac' ? 'Repackaged for this browser · picture and sound unchanged' : 'Playing with converted sound', convert: 'Converting video (uses more power)', live: 'Live' }[P.mode]);
+  const modeText = () => ({ direct: 'Direct play · no converting', remux: plan.why === 'container' && it.audio?.[P.audio]?.codec === 'aac' ? 'Repackaged for this browser · picture and sound unchanged' : 'Playing with converted sound', convert: S.server.convert?.hw ? `Converting on the ${S.server.convert.engine}` : 'Converting video on the processor', live: 'Live' }[P.mode]);
   // subtitles: we load VTT ourselves so cue times can be shifted when playing a converted stream
   let subCues = [];
   const track = v.addTextTrack('subtitles', 'Subtitles', 'en'); track.mode = 'hidden';
@@ -815,8 +815,8 @@ function mountPlayer(it, startT, from) {
       // sound and picture start together and the clock stays right.
       const begin = (o) => {
         P.offset = o;
-        if (useHLS) startHLSPlay(`/stream/${it.id}/hls`, { t: o, a: P.audio, full: P.mode === 'convert', w: convW() });
-        else v.src = `/stream/${it.id}/convert?t=${o}&a=${P.audio}${P.mode === 'convert' ? '&full=1&w=' + convW() : ''}`;
+        if (useHLS) startHLSPlay(`/stream/${it.id}/hls`, { t: o, a: P.audio, full: P.mode === 'convert', w: convW(), ac: surround() });
+        else v.src = `/stream/${it.id}/convert?t=${o}&a=${P.audio}&ac=${surround()}${P.mode === 'convert' ? '&full=1&w=' + convW() : ''}`;
         v.playbackRate = P.speed; v.play().catch(() => {}); applyCues();
       };
       const want = Math.max(0, t || 0);
@@ -861,7 +861,10 @@ function mountPlayer(it, startT, from) {
     } catch {}
   }
   const tooBig = () => `Its picture is ${it.video.w}×${it.video.h}, bigger than this browser can decode in ${(it.video.codec || '').toUpperCase()}. ${it.vr?.label ? 'VR headsets (for example the Quest browser on the secure address) usually can. ' : ''}`;
-  const convW = () => (it.vr?.label ? 3840 : 1920);
+  // Converted picture size: full HD at home, 720p through the remote link (steadier there); VR always as big as possible
+  const convW = () => (it.vr?.label ? 3840 : /ugdocker\.link$|\.ug\.link$/i.test(location.hostname) ? 1280 : 1920);
+  // Dolby Digital / Dolby Digital Plus: if this device plays them, the NAS passes surround sound through untouched
+  const surround = () => ['ac3', 'eac3'].filter((c) => { const t = `audio/mp4; codecs="${c === 'ac3' ? 'ac-3' : 'ec-3'}"`; try { return !!window.MediaSource?.isTypeSupported?.(t) || document.createElement('audio').canPlayType(t) !== ''; } catch { return false; } }).join(',');
   function browserCanPlayVideo() {
     if (!sizeOK) return false;
     const c = it.video?.codec; if (!c || it.live) return true;
@@ -1455,7 +1458,8 @@ on(/^\/settings$/, async () => {
     </section>` : ''}
     ${admin ? `<section class="panel stack" style="gap:0"><h2 style="font-size:22px">Server performance</h2><p class="muted" style="margin:4px 0 8px;font-size:14px">Lumenflix plays files exactly as they are whenever it can. These control what happens when a file won’t play directly.</p>
       ${sw('allowRemux', s.allowRemux, 'Convert sound when needed', `Copies the picture as-is and only converts the audio (for Dolby/DTS files or other containers). Light on the NAS.${S.server.hasFfmpeg ? '' : ' Needs ffmpeg, which isn’t installed.'}`)}
-      ${sw('allowFullConvert', s.allowFullConvert, 'Convert video when needed', 'Re-encodes old formats (AVI, WMV, MPEG-2) to 720p while playing. Uses a lot of processor power, so it’s off by default.')}
+      ${sw('allowFullConvert', s.allowFullConvert, 'Convert video when needed', S.server.convert?.hw ? `Re-encodes videos a device can\u2019t play (DivX/Xvid AVI, WMV, MPEG-2, some HEVC) while you watch, on the NAS\u2019s ${esc(S.server.convert.engine)}: fast, up to full HD, and the processor stays free.` : 'Re-encodes videos a device can\u2019t play (DivX/Xvid AVI, WMV, MPEG-2, some HEVC) to 720p while you watch, on the NAS\u2019s processor.')}
+      <p class="muted" style="margin:6px 0 0;font-size:13px">Video engine: <b style="color:${S.server.convert?.hw ? 'var(--ok)' : 'var(--soft)'}">${S.server.convert?.hw ? esc(S.server.convert.engine) + (S.server.convert.engineFull ? ' (decodes, resizes and encodes)' : ' (encodes)') : 'not available, using the processor'}</b>${!S.server.convert?.hw ? '. On a UGREEN DH4300 Plus, give the container the Rockchip video devices (see the README) to convert many times faster.' : ''}${S.server.convert?.engineNote ? ` <span style="font-size:12px">(${esc(S.server.convert.engineNote)})</span>` : ''}</p>
       <div class="row-h" style="padding-top:14px;border-top:1px solid var(--line)">
         <label class="field">Videos converting at once<select id="maxConverting" class="input">${[0, 1, 2, 3, 4].map((n) => `<option value="${n}" ${+s.maxConverting === n ? 'selected' : ''}>${n === 0 ? 'None' : n}</option>`).join('')}</select></label>
         <label class="field">Check for new files<select id="scanMinutes" class="input">${[[0, 'Only when I press Scan'], [15, 'Every 15 minutes'], [30, 'Every 30 minutes'], [60, 'Every hour'], [360, 'Every 6 hours'], [1440, 'Once a day']].map(([n, t]) => `<option value="${n}" ${+s.scanMinutes === n ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
