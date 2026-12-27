@@ -162,6 +162,20 @@ function convertArgs(input, { t = 0, audio = 0, full = false, live = false, maxW
   return args;
 }
 
+// ---- Check playback (admins): try a title's file every way it can be played, for 8 seconds each, and say what happened ----
+function tryConvert(input, o, secs = 8) {
+  return new Promise((resolve) => {
+    const args = [...convertArgs(input, o), '-t', String(secs), '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', 'pipe:1'];
+    const t0 = Date.now(); let bytes = 0, err = '', first = 0;
+    const p = spawn('nice', ['-n', '5', 'ffmpeg', ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+    p.stdout.on('data', (d) => { if (!first) first = Date.now() - t0; bytes += d.length; });
+    p.stderr.on('data', (d) => { if (err.length < 3000) err += d; });
+    const kill = setTimeout(() => { try { p.kill('SIGKILL'); } catch {} }, 40000);
+    p.on('close', (c) => { clearTimeout(kill); const took = (Date.now() - t0) / 1000;
+      resolve({ ok: c === 0 && bytes > 2000, bytes, seconds: +took.toFixed(1), speed: +(secs / Math.max(0.1, took)).toFixed(1), firstPictureAfter: first ? +(first / 1000).toFixed(1) : null, error: c === 0 ? '' : (err.trim().split('\n').filter(Boolean).slice(-2).join(' · ') || (c === null ? 'stopped: took longer than 40 seconds' : 'exit code ' + c)) }); });
+    p.on('error', (e) => { clearTimeout(kill); resolve({ ok: false, error: e.message }); });
+  });
+}
 // Surround formats the device said it plays (only these two are ever copied as they are)
 const soundOk = (x) => String(x || '').split(',').filter((c) => c === 'ac3' || c === 'eac3');
 function convertAllowed(res, full, profile) {
@@ -180,24 +194,30 @@ function convert(req, res, input, opts) {
   if (!convertAllowed(res, full, profile)) return;
   res.writeHead(200, { 'Content-Type': 'video/mp4', 'Cache-Control': 'no-store' });
   const key = {}; let proc = null, closed = false;
-  const start = (noHwDec) => {
+  // step 0: the video engine decodes and encodes · 1: the processor decodes, the engine encodes · 2: the processor does it all
+  const start = (step) => {
+    const noHwDec = step >= 1, noHw = step >= 2, canRetry = full && !live && !!lib.hw && step < 2;
     // Dolby sound copied as it is can only be packaged once its first piece has been seen (delay_moov)
     const dolby = !live && ['ac3', 'eac3'].includes(opts.srcA?.codec) && (opts.ac || []).includes(opts.srcA.codec);
-    const args = [...convertArgs(input, { ...opts, noHwDec }), '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof' + (dolby ? '+delay_moov' : ''), '-frag_duration', '1000000', 'pipe:1'];
-    proc = spawn('nice', ['-n', full && !lib.hw ? '10' : '5', 'ffmpeg', ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
-    active.convert.set(key, { proc, profile: profile?.id, full, live });
-    let err = '', sent = 0; proc.stderr.on('data', (d) => { if (err.length < 2000) err += d; });
-    proc.stdout.on('data', (d) => { sent += d.length; if (!res.write(d)) { proc.stdout.pause(); res.once('drain', () => proc.stdout.resume()); } });
-    proc.on('close', (c) => {
-      if (closed) return;
-      // The video engine couldn't read this particular file: start again at once with the processor decoding.
-      if (c && !sent && !noHwDec && full && lib.hw?.type === 'rkmpp') { log('video engine could not decode this file, decoding on the processor:', err.trim().split('\n').pop()); return start(true); }
+    const args = [...convertArgs(input, { ...opts, noHwDec, noHw }), '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof' + (dolby ? '+delay_moov' : ''), '-frag_duration', '1000000', 'pipe:1'];
+    const me = spawn('nice', ['-n', full && (!lib.hw || noHw) ? '10' : '5', 'ffmpeg', ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+    proc = me; active.convert.set(key, { proc: me, profile: profile?.id, full, live });
+    let err = '', sent = 0, retried = false;
+    me.stderr.on('data', (d) => { if (err.length < 2000) err += d; });
+    me.stdout.on('data', (d) => { sent += d.length; if (!res.write(d)) { me.stdout.pause(); res.once('drain', () => me.stdout.resume()); } });
+    const retry = (why) => { if (retried || closed) return; retried = true; clearTimeout(slow); try { me.kill('SIGKILL'); } catch {} log(`${lib.hw.name}: ${why}; trying ${step === 0 ? 'with the processor decoding' : 'on the processor only'}`); start(step + 1); };
+    // Nothing at all after 10 seconds: the engine is stuck on this file. Don't leave the picture black.
+    const slow = canRetry ? setTimeout(() => { if (!sent) retry('no picture after 10 seconds'); }, 10000) : null;
+    me.on('close', (c) => {
+      clearTimeout(slow);
+      if (closed || retried) return;
+      if (c && !sent && canRetry) return retry('could not convert this file (' + (err.trim().split('\n').pop() || 'error ' + c) + ')');
       active.convert.delete(key); if (c && err) log('ffmpeg:', err.trim().split('\n').pop()); res.end();
     });
-    proc.on('error', () => { if (!closed) { active.convert.delete(key); res.end(); } });
+    me.on('error', () => { clearTimeout(slow); if (!closed && !retried) { active.convert.delete(key); res.end(); } });
   };
   res.on('close', () => { closed = true; try { proc?.kill('SIGKILL'); } catch {} active.convert.delete(key); });
-  start(false);
+  start(full && lib.hw?.type === 'rkmpp' && lib.hw.dec ? 0 : full && lib.hw ? 1 : 2);
 }
 // HLS for Safari / iPhone / iPad: Apple's players need a playlist of small files they can fetch in pieces,
 // not one endless stream. Segments go to the data folder, a little ahead of playback, and are deleted when you stop.
@@ -209,7 +229,7 @@ function startHLS(req, res, input, opts) {
   if (!convertAllowed(res, full, profile)) return;
   const sid = crypto.randomBytes(9).toString('hex'), dir = path.join(HLS_DIR, sid);
   fs.mkdirSync(dir, { recursive: true });
-  const hlsArgs = (noHwDec) => [...convertArgs(input, { ...opts, ac: [], hls: true, noHwDec }),   // HLS: always AAC sound
+  const hlsArgs = (noHwDec, noHw = false) => [...convertArgs(input, { ...opts, ac: [], hls: true, noHwDec, noHw }),   // HLS: always AAC sound
     '-f', 'hls', '-hls_time', '4', '-hls_init_time', '1', '-hls_list_size', '0', '-hls_playlist_type', live ? 'event' : 'event',
     '-hls_segment_type', 'fmp4', '-hls_fmp4_init_filename', 'init.mp4', '-hls_segment_filename', path.join(dir, 'seg%05d.m4s'), '-hls_flags', 'independent_segments', path.join(dir, 'index.m3u8')];
   let proc = spawn('nice', ['-n', full && !lib.hw ? '10' : '5', 'ffmpeg', ...hlsArgs(false)], { stdio: ['ignore', 'ignore', 'pipe'] });
@@ -220,7 +240,7 @@ function startHLS(req, res, input, opts) {
   const watch = (p, noHwDec) => {
     let err = ''; p.stderr.on('data', (d) => { if (err.length < 2000) err += d; });
     p.on('close', (c) => {
-      if (!hlsSessions.has(sid)) return;
+      if (!hlsSessions.has(sid) || p !== proc) return;      // a replaced (stuck) attempt
       const made = fs.existsSync(path.join(dir, 'init.mp4'));
       // The video engine couldn't read this file: start again with the processor decoding (same playlist address)
       if (c && c !== 255 && !made && !noHwDec && full && lib.hw?.type === 'rkmpp') {
@@ -234,6 +254,16 @@ function startHLS(req, res, input, opts) {
   };
   watch(proc, false);
   proc.on('error', cleanup);
+  // The video engine hangs on this file (nothing after 12 s): start again on the processor only.
+  if (full && !live && lib.hw) setTimeout(() => {
+    if (!hlsSessions.has(sid) || fs.existsSync(path.join(dir, 'init.mp4'))) return;
+    log(`${lib.hw.name}: no picture after 12 seconds; converting on the processor only`);
+    const old = proc; hlsSessions.delete(sid); try { old.kill('SIGKILL'); } catch {}
+    hlsSessions.set(sid, { dir, profile: profile?.id, last: Date.now(), key, proc: null, cleanup });
+    proc = spawn('nice', ['-n', '10', 'ffmpeg', ...hlsArgs(true, true)], { stdio: ['ignore', 'ignore', 'pipe'] });
+    hlsSessions.get(sid).proc = proc; active.convert.set(key, { proc, profile: profile?.id, full, live, cleanup });
+    proc.on('error', cleanup); watch(proc, true);
+  }, 12000).unref();
   json(res, { url: `/hls/${sid}/index.m3u8` });
 }
 // Forget HLS sessions nobody has asked for in 90 seconds (stopped, closed the tab, or seeked elsewhere)
@@ -410,6 +440,21 @@ route('POST', '/api/progress', async (req, res, { profile }) => {
   if (!it.runtime && dur) it.runtime = Math.round(dur / 60);
   const plays = store.get('plays'); if (plays.length > 5000) plays.splice(0, plays.length - 5000);
   store.save('plays'); store.touchUser(); json(res, { ok: true, done });
+});
+route('POST', '/api/admin/playcheck/:id', async (req, res, { profile, params }) => {
+  if (!isAdmin(profile)) return fail(res, 403, 'Admins only');
+  const it = lib.get(params.id); if (!it?.file) return fail(res, 404, 'Not found');
+  if (!lib.hasFfmpeg) return json(res, { error: 'ffmpeg is missing from this container' });
+  const base = { src: it.probe?.v, srcA: it.probe?.a?.[0], audio: 0, maxW: 1920, t: Math.min(60, Math.floor((it.probe?.dur || 0) / 3)) };
+  const out = { file: path.basename(it.file.path), size: it.file.size, probe: { video: it.probe?.v || null, audio: (it.probe?.a || []).map((a) => `${a.codec} ${a.ch}ch`), length: it.probe?.dur || 0 },
+    plan: cat.playbackPlan(it), engine: lib.hw ? `${lib.hw.name}${lib.hw.dec ? ' (decode + encode)' : ' (encode)'}` : 'none (processor)', engineNote: lib.hwNotes?.slice(-1)[0] || '', tests: [] };
+  try { fs.accessSync(it.file.path, fs.constants.R_OK); } catch (e) { out.tests.push({ name: 'Read the file', ok: false, error: e.message }); return json(res, out); }
+  out.tests.push({ name: 'Repackage (picture copied, sound converted)', ...await tryConvert(it.file.path, { ...base }) });
+  if (lib.hw?.type === 'rkmpp' && lib.hw.dec) out.tests.push({ name: 'Convert on the video engine', ...await tryConvert(it.file.path, { ...base, full: true }) });
+  if (lib.hw) out.tests.push({ name: 'Convert: processor decodes, video engine encodes', ...await tryConvert(it.file.path, { ...base, full: true, noHwDec: true }) });
+  out.tests.push({ name: 'Convert on the processor only', ...await tryConvert(it.file.path, { ...base, full: true, noHw: true }) });
+  log('playback check', out.file, out.tests.map((t) => `${t.name}: ${t.ok ? t.speed + 'x' : 'FAILED ' + t.error}`).join(' | '));
+  json(res, out);
 });
 route('POST', '/api/watched/:id', async (req, res, { profile, params }) => {
   const it = lib.get(params.id); if (!it || !canPlay(profile, it)) return fail(res, 404, 'Not found');

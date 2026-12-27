@@ -493,7 +493,7 @@ on(/^\/title\/(\w+)$/, async (m, q) => {
           <div class="thumb" style="--c:${bg};--f:${fg}"><span class="ph-title" style="font-size:16px">${it.private ? '' : 'E' + e.episode}</span>${imgTag(e.thumb)}${pct ? `<div class="bar"><i style="width:${pct}%"></i></div>` : ''}</div>
           <div class="t"><b>${it.private ? '' : e.episode + '. '}${esc(e.title)}</b><span class="muted" style="font-size:13px">${esc(fmtRun(e.runtime))}${p?.done ? ' · Watched' : ''}</span>${e.plot ? `<p>${esc(e.plot)}</p>` : ''}</div></a>`; }).join('')}</div></section>` : ''}
       ${it.cast?.length ? `<section class="stack"><h2 style="font-size:22px">Cast</h2><div class="cast">${it.cast.slice(0, 10).map((c) => `<div class="person"><span class="face" aria-hidden="true">${esc(c.name.split(' ').map((x) => x[0]).slice(0, 2).join(''))}${imgTag(c.img)}</span><span>${esc(c.name)}</span>${c.role ? `<span class="muted" style="font-size:13px">${esc(c.role)}</span>` : ''}</div>`).join('')}</div></section>` : ''}
-      ${S.me.admin && !it.private && (it.type === 'movie' || it.type === 'show') ? `<p class="muted" style="margin:0;font-size:14px">Wrong poster or details? Rename the ${it.type === 'show' ? 'show\u2019s folder' : 'file or its folder'} to the exact title and year, e.g. <code>${esc(it.type === 'show' ? 'Northbound (2023)' : 'The Long Harbour (2024)')}</code>, and it updates on the next scan. <button class="btn small" id="refreshinfo" style="margin-left:6px">Refresh info</button>${it.type === 'movie' ? ' <button class="btn small" id="settitle">Set the title</button>' : ''}${it.identifiedBy ? ` <span style="font-size:13px">Title found by: ${esc(it.identifiedBy)}</span>` : ''}${S.server.translateOn && it.type === 'movie' ? ' <button class="btn small" id="trbtn">Foreign-language subtitles</button>' : ''}</p>` : ''}
+      ${S.me.admin && !it.private && (it.type === 'movie' || it.type === 'show') ? `<p class="muted" style="margin:0;font-size:14px">Wrong poster or details? Rename the ${it.type === 'show' ? 'show\u2019s folder' : 'file or its folder'} to the exact title and year, e.g. <code>${esc(it.type === 'show' ? 'Northbound (2023)' : 'The Long Harbour (2024)')}</code>, and it updates on the next scan. <button class="btn small" id="refreshinfo" style="margin-left:6px">Refresh info</button> <button class="btn small" id="playcheck">Check playback</button>${it.type === 'movie' ? ' <button class="btn small" id="settitle">Set the title</button>' : ''}${it.identifiedBy ? ` <span style="font-size:13px">Title found by: ${esc(it.identifiedBy)}</span>` : ''}${S.server.translateOn && it.type === 'movie' ? ' <button class="btn small" id="trbtn">Foreign-language subtitles</button>' : ''}</p>` : ''}
       ${S.me.admin && it.private && it.type === 'episode' ? `<p class="muted" style="margin:0;font-size:14px">Wrong name or cast? <button class="btn small" id="editpriv">Edit name &amp; cast</button>${it.identifiedBy ? ` <span style="font-size:13px">Found by: ${esc(it.identifiedBy)}</span>` : ''}</p>` : ''}
       ${S.me.admin && S.profiles.length > 1 ? `<p class="muted" style="margin:0;font-size:14px">Not for everyone? <button class="btn small" id="hidefor">${I.lock(15)}Hide from profiles…</button></p>` : ''}
       ${it.similar?.length ? `<section class="rowsec"><div class="rowhead"><h2 style="font-size:22px">More like this</h2></div><div class="scroller">${it.similar.map((s) => posterCard(s)).join('')}</div></section>` : ''}
@@ -536,6 +536,7 @@ on(/^\/title\/(\w+)$/, async (m, q) => {
     const m = t.trim().match(/^(.*?)\s*\((\d{4})\)$/);
     await api('/api/identify/' + it.id, { method: 'POST', body: { title: m ? m[1] : t.trim(), year: m ? m[2] : '' } }); toast('Saved. Fetching its poster and cast…'); setTimeout(route, 4000);
   });
+  $('#playcheck')?.addEventListener('click', () => playCheck(it));
   $('#refreshinfo')?.addEventListener('click', async () => { await post('/api/refresh/' + it.id); toast('Looking it up again…'); setTimeout(route, 4000); });
   bindFolder(it.folder);
   $('#season')?.addEventListener('change', (e) => go(`/title/${it.id}?s=${e.target.value}`, true));
@@ -589,6 +590,22 @@ async function editModelProfile(f) {
     };
   });
   if (saved !== null && saved !== undefined) { toast('Profile saved'); route(); }
+}
+// Admins: try this title's file every way Lumenflix can play it and show what happened, in plain words.
+async function playCheck(it) {
+  const id = it.type === 'show' ? it.episodes?.[0]?.id || it.id : it.id;
+  let closeWait = () => {};
+  dialog(`<h2>Checking playback…</h2><p class="muted" style="margin:0">Trying the file each way it can be played, about 8 seconds of film each. This can take up to a minute.</p>`, (box, close) => { closeWait = close; });
+  let r; try { r = await api('/api/admin/playcheck/' + id, { method: 'POST', body: {} }); } catch (e) { closeWait(null); return toast(e.message); }
+  closeWait(null);
+  const v = r.probe?.video;
+  const row = (t) => `<div style="padding:10px 0;border-top:1px solid var(--line)"><b style="color:${t.ok ? 'var(--ok)' : 'var(--live)'}">${t.ok ? '✓' : '✕'}</b> ${esc(t.name)}<br>
+    <span class="muted" style="font-size:13px">${t.ok ? `${t.speed}× real time · first picture after ${t.firstPictureAfter ?? '?'} s` + (t.speed < 1.1 ? ' · too slow to keep up, so it would stall' : '') : esc(t.error || 'failed')}</span></div>`;
+  dialog(`<h2>Playback check</h2>
+    <p class="muted" style="margin:0;font-size:14px">${esc(r.file || '')}<br>Picture: ${v ? esc(`${v.codec} ${v.w}×${v.h}${v.bits > 8 ? ' ' + v.bits + '-bit' : ''}`) : 'unknown'} · Sound: ${esc((r.probe?.audio || []).join(', ') || 'none')} · Plan: ${esc(r.plan?.mode || '?')}${r.plan?.why ? ' (' + esc(r.plan.why) + ')' : ''}<br>Video engine: ${esc(r.engine || '')}${r.engineNote ? ' · ' + esc(r.engineNote) : ''}</p>
+    <div>${(r.tests || []).map(row).join('') || esc(r.error || '')}</div>
+    <p class="muted" style="margin:0;font-size:13px">A screenshot of this tells exactly what\u2019s wrong.</p>
+    <div class="row-h" style="justify-content:flex-end"><button class="btn primary" data-close>Close</button></div>`, () => {});
 }
 function folderBody(f) {
   const [bg, fg] = pal(f.showId);
