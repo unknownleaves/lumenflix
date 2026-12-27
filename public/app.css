@@ -413,3 +413,7 @@ body{background:radial-gradient(ellipse 90% 520px at 50% -120px,#1E0C12 0%,var(-
 .sociallink:hover,.sociallink:focus-visible{border-color:var(--accent);color:var(--accent)}
 .sociallink span{font-size:16px;width:18px;text-align:center}
 @media (max-width:700px){.mprofile{padding:20px;gap:18px}.mface{width:96px;height:96px;flex-basis:96px;font-size:30px}}
+
+/* checkbox rows in forms: box and its words on one line */
+label.row-h{flex-wrap:nowrap;align-items:flex-start}
+label.row-h input[type=checkbox]{flex:0 0 auto;margin-top:3px;width:18px;height:18px;accent-color:var(--accent)}

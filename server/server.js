@@ -237,7 +237,8 @@ const route = (method, pattern, fn, opt = {}) => routes.push({ method, re: new R
 route('GET', '/api/state', (req, res, { profile }) => json(res, {
   serverName: store.get('settings').serverName, profiles: store.get('profiles').map(pubProfile), profile: profile ? pubProfile(profile) : null,
   prefs: profile ? store.user(profile.id).prefs : null, hasFfmpeg: lib.hasFfmpeg, scanning: lib.scanning, lastScan: lib.lastScan,
-  libraries: lib.libs.map((l) => ({ name: l.name, type: l.type, path: l.path, ok: fs.existsSync(l.path), count: lib.all().filter((i) => i.lib === l.name && i.type !== 'episode').length })),
+  // Only admins learn that private sections exist, and only admins see folder paths.
+  libraries: lib.libs.filter((l) => l.type !== 'private' || profile?.admin).map((l) => ({ name: l.name, type: l.type, path: profile?.admin ? l.path : '', ok: fs.existsSync(l.path), count: lib.all().filter((i) => i.lib === l.name && i.type !== 'episode').length })),
   live: !!store.get('settings').liveM3u, httpsPort: httpsOn ? HTTPS_PORT : null, translateOn: !!store.get('settings').translate?.on,
   house: !!PASSWORD,
   remoteAddress: profile?.admin ? store.get('settings').remoteAddress || '' : undefined,
@@ -345,6 +346,7 @@ route('GET', '/api/browse', (req, res, { profile, q }) => json(res, cat.browse(p
 route('GET', '/api/item/:id', (req, res, { profile, params }) => {
   const it = lib.get(params.id); if (!it) return fail(res, 404, 'Not found');
   const check = it.type === 'episode' ? lib.get(it.showId) || it : it;
+  if (check.private && !profile?.admin) return fail(res, 404, 'Not found');      // don't even say a private video exists
   if (!cat.canSee(check, profile)) return fail(res, 403, 'Not available on this profile');
   const o = cat.pub(it, profile, undefined, true);
   if (it.type === 'show' && it.private && o.folder && lib.nodes.get(it.root)) o.folder.profile = folderProfile(lib.nodes.get(it.root), profile);
@@ -365,28 +367,28 @@ route('POST', '/api/progress', async (req, res, { profile }) => {
   store.save('plays'); store.touchUser(); json(res, { ok: true, done });
 });
 route('POST', '/api/watched/:id', async (req, res, { profile, params }) => {
-  const it = lib.get(params.id); if (!it) return fail(res, 404, 'Not found');
+  const it = lib.get(params.id); if (!it || !canPlay(profile, it)) return fail(res, 404, 'Not found');
   const b = await body(req); const u = store.user(profile.id);
   const ids = it.type === 'show' ? it.episodeIds : [it.id];
   for (const x of ids) { if (b.watched === false) delete u.progress[x]; else u.progress[x] = { pos: 0, dur: lib.get(x).probe?.dur || 0, done: true, updated: Date.now() }; }
   store.touchUser(); json(res, { ok: true });
 });
 route('POST', '/api/continue/:id/remove', (req, res, { profile, params }) => {
-  const it = lib.get(params.id); if (!it) return fail(res, 404, 'Not found');
+  const it = lib.get(params.id); if (!it || !canPlay(profile, it)) return fail(res, 404, 'Not found');
   const u = store.user(profile.id); const key = it.showId || it.id;
   u.dismissed[key] = Date.now(); store.touchUser(); json(res, { ok: true, key });
 });
 route('POST', '/api/continue/:id/restore', (req, res, { profile, params }) => {
-  const it = lib.get(params.id); if (!it) return fail(res, 404, 'Not found');
+  const it = lib.get(params.id); if (!it || !canPlay(profile, it)) return fail(res, 404, 'Not found');
   const u = store.user(profile.id); delete u.dismissed[it.showId || it.id]; store.touchUser(); json(res, { ok: true });
 });
 route('POST', '/api/list/:id', (req, res, { profile, params }) => {
   const u = store.user(profile.id); const i = u.list.indexOf(params.id);
-  if (i > -1) u.list.splice(i, 1); else if (lib.get(params.id) || lib.nodes.get(params.id)) u.list.unshift(params.id); else return fail(res, 404, 'Not found');
+  if (i > -1) u.list.splice(i, 1); else if (seesId(profile, params.id)) u.list.unshift(params.id); else return fail(res, 404, 'Not found');
   store.touchUser(); json(res, { inList: i === -1 });
 });
 route('POST', '/api/rate/:id', async (req, res, { profile, params }) => {
-  if (!lib.get(params.id) && !lib.nodes.get(params.id)) return fail(res, 404, 'Not found');
+  if (!seesId(profile, params.id)) return fail(res, 404, 'Not found');
   const b = await body(req); const u = store.user(profile.id); const r = [-1, 1, 2].includes(+b.r) ? +b.r : 0;
   if (r && u.ratings[params.id] !== r) u.ratings[params.id] = r; else delete u.ratings[params.id];
   store.touchUser(); json(res, { myRating: u.ratings[params.id] || 0 });
@@ -401,7 +403,7 @@ route('PUT', '/api/prefs', async (req, res, { profile }) => { const b = await bo
 
 // Remove something from your viewing history (and Continue watching); for a show, all of its episodes.
 route('DELETE', '/api/history/:id', (req, res, { profile, params }) => {
-  const u = store.user(profile.id), it = lib.get(params.id); if (!it) return fail(res, 404, 'Not found');
+  const u = store.user(profile.id), it = lib.get(params.id); if (!it || !canPlay(profile, it)) return fail(res, 404, 'Not found');
   const ids = it.type === 'show' ? [it.id, ...(it.episodeIds || [])] : [it.id];
   for (const id of ids) delete u.progress[id];
   store.touchUser(); json(res, { ok: true });
@@ -498,7 +500,7 @@ route('GET', '/api/clips', (req, res, { profile, q }) => {
   json(res, out);
 });
 route('POST', '/api/format/:id', async (req, res, { profile, params }) => {
-  const it = lib.get(params.id); if (!it?.file) return fail(res, 404, 'Not found');
+  const it = lib.get(params.id); if (!it?.file || !canPlay(profile, it)) return fail(res, 404, 'Not found');
   if (profile.kids) return fail(res, 403, 'Not allowed');
   const b = await body(req); const f = store.get('formats');
   if (b.clear) delete f[it.id];
@@ -507,7 +509,7 @@ route('POST', '/api/format/:id', async (req, res, { profile, params }) => {
   store.save('formats'); json(res, cat.vrInfo(it));
 });
 route('POST', '/api/markers/:id', async (req, res, { profile, params }) => {
-  const it = lib.get(params.id); if (!it) return fail(res, 404, 'Not found');
+  const it = lib.get(params.id); if (!it || !canPlay(profile, it)) return fail(res, 404, 'Not found');
   if (profile.kids) return fail(res, 403, 'Not allowed');
   const key = it.type === 'episode' ? it.showId : it.id; const b = await body(req);
   const m = store.get('markers');
@@ -653,7 +655,9 @@ async function memThumb(it) {
     return buf;
   } finally { memBusy--; memWait.shift()?.(); }
 }
-const privateOk = (profile, x) => { const show = lib.get(x.showId || (x.type === 'show' ? x.id : null)); return show ? cat.canSee(show, profile) : canPlay(profile, x); };
+// An id this profile may see: a title or video, or a private folder or picture (admins only).
+const seesId = (profile, id) => { const it = lib.get(id); if (it) return canPlay(profile, it); const n = lib.nodes.get(id) || lib.pics.get(id); return !!n && privateOk(profile, n); };
+const privateOk = (profile, x) => { if (!profile?.admin && (x.private || lib.nodes.has(x.id) || lib.pics.has(x.id))) return false; const show = lib.get(x.showId || (x.type === 'show' ? x.id : null)); return show ? cat.canSee(show, profile) : canPlay(profile, x); };
 // Preview pictures for the time bar: a small frame at a moment of the video, made when asked and kept only in
 // memory (nothing written to disk). Uses only keyframes, so it's quick even for 4K files.
 const atCache = new Map(); let atBusy = 0;

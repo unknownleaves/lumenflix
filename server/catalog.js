@@ -22,6 +22,9 @@ const langName = (c) => LANG[String(c || 'und').toLowerCase()] || (c ? c[0].toUp
 class Catalog {
   constructor(lib, store) { this.lib = lib; this.store = store; }
   canSee(item, profile) {
+    // Private sections (like Mystery) are for admin profiles only: other profiles don't see them anywhere, and
+    // every picture, video and folder in them answers "not found" to those profiles.
+    if (item.private && !profile?.admin) return false;
     if (maturity(item) > (profile?.maturity ?? 18)) return false;
     const blocked = profile?.blocked;   // titles an admin hid from this profile
     return !(blocked?.length && (blocked.includes(item.id) || (item.showId && blocked.includes(item.showId))));
@@ -216,6 +219,7 @@ class Catalog {
   folderCard(n, profile) {
     const count = (f) => { let v = f.videos.length; for (const c of f.folders) v += count(c); return v; };
     const u = this.store.user(profile.id), show = this.lib.get(n.showId);
+    if (!show || !this.canSee(show, profile)) return null;      // private: admins only
     return { id: n.id, type: 'folder', title: n.name, private: true, thumb: `/img/${n.id}/thumb`, videoCount: count(n), inList: u.list.includes(n.id), myRating: u.ratings[n.id] || 0, where: show?.title || '' };
   }
   folderInLib(id, libName, profile) {

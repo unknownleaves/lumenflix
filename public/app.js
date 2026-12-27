@@ -362,7 +362,7 @@ async function editProfile(p, first = false) {
       <div class="field">Colour<div class="swatches">${COLORS.map((c) => `<button type="button" class="swatch ${c === p.color ? 'on' : ''}" data-c="${c}" style="background:${c}" aria-label="Colour ${c}"></button>`).join('')}</div></div>
       ${admin && !first ? `<label class="row-h" style="font-size:15px"><input type="checkbox" name="kids" ${p.kids ? 'checked' : ''}> Kids profile (only shows titles rated 7+ and younger)</label>
       <label class="field">Maturity rating<select name="maturity">${[[7, 'Kids — 7+ and younger'], [13, 'Teens — up to 13+'], [16, 'Older teens — up to 16+'], [18, 'All ratings']].map(([v, t]) => `<option value="${v}" ${+p.maturity === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
-      ${!isNew && p.id !== S.me?.id ? `<label class="row-h" style="font-size:15px"><input type="checkbox" name="admin" ${p.admin ? 'checked' : ''}> Admin (can change settings)</label>` : ''}` : ''}
+      ${!isNew && p.id !== S.me?.id ? `<label class="row-h" style="font-size:15px"><input type="checkbox" name="admin" ${p.admin ? 'checked' : ''}> Admin (can change settings and see private sections${(S.server.libraries || []).some((l) => l.type === 'private') ? ' like ' + esc(S.server.libraries.filter((l) => l.type === 'private').map((l) => l.name).join(', ')) : ''})</label>` : ''}` : ''}
       <label class="field">${isNew ? 'PIN (optional, 4 digits)' : p.hasPin ? 'New PIN (leave empty to keep, type 0000 to remove)' : 'PIN (optional, 4 digits)'}<input name="pin" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" autocomplete="off"></label>
       <p class="muted" style="margin:0;font-size:13px">Tip: put PINs on grown-up profiles so kids can’t switch out of theirs.</p>
       <div class="row-h">${!isNew && admin && p.id !== S.me?.id ? `<button type="button" class="btn" id="del">${I.trash(18)}Remove</button>` : ''}<span class="spacer"></span><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Save</button></div>
@@ -432,6 +432,7 @@ const BROWSE = { '/shows': ['show', 'Shows'], '/movies': ['movie', 'Movies'], '/
 on(/^\/(shows|movies|home-videos|library\/[^/]+)$/, async (m, q) => {
   const libName = m[1].startsWith('library/') ? decodeURIComponent(m[1].slice(8)) : null;
   const libInfo = libName && (S.server.libraries || []).find((l) => l.name === libName);
+  if (libName && !libInfo) return go('/', true);   // not a section this profile has (private sections are admins-only)
   const [type, title] = libName ? [libInfo?.type === 'home' ? 'video' : libInfo?.type === 'tv' || libInfo?.type === 'private' ? 'show' : 'movie', libName] : BROWSE['/' + m[1]];
   const framed = libInfo?.type === 'private';
   render(loading(), '/' + m[1], title);
@@ -564,7 +565,7 @@ function openSocial(url) {
   if (inApp()) location.href = '/app/social?u=' + encodeURIComponent(url);    // the Android app shows it in its own profile viewer
   else window.open(url, '_blank', 'noopener,noreferrer');
 }
-async function editProfile(f) {
+async function editModelProfile(f) {
   const p = f.profile || { name: f.name, bio: '', links: [], suggested: [] };
   const pics = f.pictures || [];
   const row = (u = '') => `<input class="input" data-plink value="${esc(u)}" placeholder="https://www.instagram.com/name" inputmode="url" autocomplete="off" aria-label="Profile page address">`;
@@ -604,7 +605,7 @@ function bindFolder(f) {
   if (!f) return;
   $$('[data-pic]').forEach((b) => b.onclick = () => viewPictures(f.pictures, +b.dataset.pic));
   $$('[data-social]').forEach((b) => b.onclick = () => openSocial(f.profile.links[+b.dataset.social].url));
-  $('[data-editprofile]')?.addEventListener('click', () => editProfile(f));
+  $('[data-editprofile]')?.addEventListener('click', () => editModelProfile(f));
 }
 // Picture viewer with zoom. The picture is the original file, and zooming resizes it (not a stretched snapshot),
 // so the browser always draws it from the full-resolution original: sharp up to its real size on every device.

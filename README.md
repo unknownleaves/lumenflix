@@ -166,6 +166,8 @@ After that, the usual lookup fetches the poster, cast, plot and **IMDb rating**,
 
 **Cast with photos.** Movies and shows show their cast with photos from TMDB or TVmaze.
 
+**Private sections** (like Mystery) are for admin profiles only. Other profiles don't see the tab, the section, its search results or its pictures, and opening one of its addresses directly just says "not found". Give your admin profile a PIN so nobody else can switch to it.
+
 **Private sections.** Each video has its own page, like a movie. If your folders are named after who's in them, those names become the cast (Settings › *Folder names are who's in the videos*). Names like "Favorites" or "2024" are skipped.
 
 Turn on *Look up published adult scenes and profile photos* and add a ThePornDB API token to go further (off by default). Lumenflix then looks for each video in ThePornDB's list of published scenes, in this order:
