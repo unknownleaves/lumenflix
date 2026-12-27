@@ -1,0 +1,25 @@
+name: Playback test
+# Plays sample MP4 / MKV / AVI files through the published image (both processor types) and prints what happened.
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: ["Build Docker image"]
+    types: [completed]
+permissions:
+  contents: read
+  packages: read
+jobs:
+  play:
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [linux/amd64, linux/arm64]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+      - name: Pull image
+        run: docker pull --platform ${{ matrix.platform }} ghcr.io/unknownleaves/lumenflix:latest
+      - name: Play sample files
+        run: tools/playback-test.sh ghcr.io/unknownleaves/lumenflix:latest ${{ matrix.platform }}
