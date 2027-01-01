@@ -90,6 +90,15 @@ You need a UGREEN NAS that runs **UGOS Pro** (the DXP series). GitHub builds the
 
 ---
 
+### Cast a library video to a TV
+
+1. Open your updated Lumenflix server in Amazon Silk on a Fire TV Stick, Samsung Internet on a Samsung TV, or another browser that can play Lumenflix videos. Sign in and choose the same profile as on your phone.
+2. Select the Cast icon next to Search on the TV, or open `/cast` on that server. Leave the six-digit code visible.
+3. In the web or Android player, select **Cast to TV**, enter the code and send. The code works once for five minutes.
+4. Playback continues from the requested position. Press OK or Play on the TV if autoplay is blocked. Use the TV remote for playback. To send another title, open the Cast screen again.
+
+This transfers playback to the TV browser. It requires no device discovery or extra receiver app. Video support depends on the TV browser and server conversion settings. Live TV uses the system picker only, where available. The web player also offers **Use system picker** for receivers supported by your browser.
+
 ## What's included
 
 | Netflix feature | In Lumenflix |

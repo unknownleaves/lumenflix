@@ -87,10 +87,10 @@ function dialog(html, onMount) {
   return new Promise((resolve) => {
     const d = document.createElement('div'); d.className = 'dialog'; d.innerHTML = `<div class="box" role="dialog" aria-modal="true">${html}</div>`;
     const prev = document.activeElement;
-    const close = (v) => { d.remove(); prev?.focus?.(); resolve(v); };
+    const close = (v) => { if (d.querySelector('[aria-busy=true]')) return; d.remove(); prev?.focus?.(); resolve(v); };
     d.addEventListener('click', (e) => { if (e.target === d) close(null); const b = e.target.closest('[data-close]'); if (b) close(b.dataset.close || null); });
     d.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(null); } });
-    document.body.append(d);
+    (document.fullscreenElement || document.body).append(d);
     onMount?.(d.firstElementChild, close);
     ($('[autofocus]', d) || $('input,select,button', d))?.focus();
   });
@@ -252,6 +252,7 @@ function shell(html, active) {
     <nav class="nav" aria-label="Main">${navItems().map(([h, t]) => `<a href="${h}" class="${active === h ? 'on' : ''}">${esc(t)}</a>`).join('')}</nav>
     <span class="spacer"></span>
     <a class="iconbtn" href="/search" aria-label="Search">${I.search(20)}</a>
+    <a class="iconbtn" href="/cast" aria-label="Cast to this screen" title="Cast to this screen">${I.cast(20)}</a>
     <a class="iconbtn hide-sm" href="/settings" aria-label="Settings">${I.gear(20)}</a>
     <a class="avatar" href="/profiles" aria-label="Switch profile, now ${esc(me?.name)}" style="background:${esc(me?.color)}">${esc((me?.name || '?')[0])}</a>
   </header>${drawer(active)}<main>${html}</main>
@@ -743,6 +744,34 @@ on(/^\/folder\/(\w+)$/, async (m) => {
   bindFolder(f);
 });
 
+on(/^\/cast$/, async () => {
+  render(`<section class="wrap stack" style="text-align:center;align-items:center">
+    <h1>Cast to this screen</h1>
+    <p>Using <b>${esc(S.me.name)}</b>, open a video on your phone and choose Cast to TV.</p>
+    <strong id="tvcode" style="font-size:clamp(48px,10vw,124px);letter-spacing:.12em">…</strong>
+    <p id="tvstatus" role="status">Keep this page open. The code works once for five minutes.</p>
+    <a class="btn" href="/">Cancel</a></section>`, '', 'Cast');
+  const display = $('#tvcode'), status = $('#tvstatus');
+  let timer, active = true;
+  cleanups.push(() => { active = false; clearTimeout(timer); });
+  async function waitForVideo(screen) {
+    try {
+      const result = await post('/api/cast/screen', screen);
+      if (!active) return;
+      if (result.id) return go('/watch/' + encodeURIComponent(result.id) + '?from=chosen&t=' + result.t, true);
+      if (!screen) display.textContent = result.code;
+      timer = setTimeout(() => waitForVideo(screen || result), 1500);
+    } catch (e) {
+      display.textContent = '—';
+      status.textContent = e.message;
+      const retry = document.createElement('a');
+      retry.href = '/cast'; retry.className = 'btn primary'; retry.textContent = 'Get new code';
+      status.after(retry); retry.focus();
+    }
+  }
+  waitForVideo();
+});
+
 // ---------- player ----------
 on(/^\/watch\/(\w+)$/, async (m, q) => { cleanup(); const it = await api('/api/item/' + m[1]); mountPlayer(it, +(q.get('t') || 0), q.get('from')); });
 on(/^\/live\/(\d+)$/, async (m) => { cleanup(); const ch = (await api('/api/live'))[+m[1]]; if (!ch) return go('/new', true); mountPlayer({ id: 'live' + m[1], live: true, title: ch.name, liveIdx: +m[1], audio: [], subs: [], playback: { mode: 'live' } }, 0); });
@@ -755,7 +784,7 @@ function mountPlayer(it, startT, from) {
   const now = () => P.offset + (v.currentTime || 0);
   const title = it.type === 'episode' ? it.showTitle : it.title;
   const sub = it.private ? it.title : it.type === 'episode' ? `${epCode(it)} · ${it.title}` : it.live ? 'Live TV' : [it.year, it.type === 'video' ? it.album : ''].filter(Boolean).join(' · ');
-  const canCast = 'remote' in HTMLMediaElement.prototype || 'webkitShowPlaybackTargetPicker' in HTMLMediaElement.prototype;
+  const nativeCast = 'remote' in HTMLMediaElement.prototype || 'webkitShowPlaybackTargetPicker' in HTMLMediaElement.prototype;
   app.innerHTML = `<div class="player" id="pl" tabindex="-1">
     <video id="v" playsinline preload="auto" crossorigin="use-credentials"></video>
     <div class="ui">
@@ -779,7 +808,7 @@ function mountPlayer(it, startT, from) {
           ${it.type === 'episode' ? `<button class="pib" id="peps" aria-label="${it.private ? 'All videos in this folder' : 'Episodes'}">${I.eps(26)}</button>` : ''}
           ${it.live ? '' : `<button class="pib" id="pcc" aria-label="Audio and subtitles">${I.cc(26)}</button>`}
           ${it.nextEpisode ? `<button class="pib" id="pnext" aria-label="${it.private ? 'Next video' : 'Next episode'}">${I.next(26)}</button>` : ''}
-          ${canCast ? `<button class="pib" id="pcast" aria-label="Cast to TV">${I.cast(24)}</button>` : ''}
+          ${!it.live || nativeCast ? `<button class="pib" id="pcast" aria-label="Cast to TV">${I.cast(24)}</button>` : ''}
           ${document.pictureInPictureEnabled ? `<button class="pib hide-phone" id="ppip" aria-label="Picture in picture">${I.pip(24)}</button>` : ''}
           ${it.live ? '' : `<button class="pib" id="pmore" aria-label="More options">${I.more(24)}</button>`}
           <button class="ppill" id="pxr" hidden>${I.headset(18)}VR headset</button><button class="pib" id="pview" aria-label="Zoom, 3D and VR view">${I.glasses(26)}</button>
@@ -954,8 +983,9 @@ function mountPlayer(it, startT, from) {
   }  };
 
   // progress reporting (every 10s, on pause, on leave)
-  let lastSent = 0;
-  const report = (force) => { if (it.live || !dur()) return; const t = now(); if (!force && Math.abs(t - lastSent) < 10) return; lastSent = t; const b = JSON.stringify({ id: it.id, pos: t, dur: dur() }); fetch('/api/progress', { method: 'POST', body: b, keepalive: true, credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Lumenflix': '1' } }).catch(() => {}); };
+  let lastSent = 0, sentToTV = false;
+  v.addEventListener('playing', () => { sentToTV = false; });
+  const report = (force) => { if (sentToTV || it.live || !dur()) return; const t = now(); if (!force && Math.abs(t - lastSent) < 10) return; lastSent = t; const b = JSON.stringify({ id: it.id, pos: t, dur: dur() }); fetch('/api/progress', { method: 'POST', body: b, keepalive: true, credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Lumenflix': '1' } }).catch(() => {}); };
   v.addEventListener('pause', () => { report(true); $('#pplay').innerHTML = I.play(24); $('#pplay').setAttribute('aria-label', 'Play'); pl.classList.remove('idle'); });
   // Intermission: a paused film raises the house lights halfway and shows where you are and when it would end.
   let interT = 0;
@@ -1058,7 +1088,41 @@ function mountPlayer(it, startT, from) {
   $('#peps') && ($('#peps').onclick = () => { report(true); go(it.private && it.folderId ? '/folder/' + it.folderId : '/title/' + it.showId + '?s=' + it.season); });
   $('#pfull').onclick = () => { if (document.fullscreenElement || document.webkitFullscreenElement) return (document.exitFullscreen || document.webkitExitFullscreen).call(document); const req = pl.requestFullscreen || pl.webkitRequestFullscreen; if (req) Promise.resolve(req.call(pl)).catch(() => v.webkitEnterFullscreen?.()); else v.webkitEnterFullscreen?.(); };   // iPhone: its own full-screen player
   $('#ppip') && ($('#ppip').onclick = () => document.pictureInPictureElement ? document.exitPictureInPicture() : v.requestPictureInPicture().catch(() => toast('Picture in picture isn’t available')));
-  $('#pcast') && ($('#pcast').onclick = () => { if (v.remote) v.remote.prompt().catch((e) => toast(e.name === 'NotSupportedError' ? 'No cast devices found on your network' : 'Casting was cancelled')); else v.webkitShowPlaybackTargetPicker(); });
+  $('#pcast')?.addEventListener('click', () => {
+    const picker = () => {
+      if (v.webkitShowPlaybackTargetPicker) v.webkitShowPlaybackTargetPicker();
+      else v.remote.prompt().catch(() => toast('No device selected'));
+    };
+    if (it.live) return picker();
+    dialog(`<h2>Cast to TV</h2>
+      <p>Open <b>${esc(location.origin)}/cast</b> in Silk or your TV browser. Choose ${esc(S.me.name)} and select Cast to this screen if prompted.</p>
+      <form class="stack"><input aria-label="TV code" placeholder="6-digit TV code" inputmode="numeric" required pattern="[0-9]{6}" maxlength="6">
+      <span role="status">Use the TV remote after connecting.</span>
+      <div class="row-h"><button class="btn primary">Send to TV</button><button type="button" class="btn" data-close>Cancel</button></div></form>
+      ${nativeCast ? '<button class="btn" id="systemcast">Use system picker</button>' : ''}`, (box, close) => {
+      $('#systemcast', box)?.addEventListener('click', () => { close(); picker(); });
+      $('form', box).onsubmit = async (e) => {
+        e.preventDefault();
+        const send = $('.primary', box), status = $('[role=status]', box);
+        if (send.disabled) return;
+        box.setAttribute('aria-busy', 'true');
+        $$('button', box).forEach(b => { b.disabled = true; });
+        status.textContent = 'Connecting…';
+        try {
+          await post('/api/cast/send', { code: $('input', box).value, id: it.id, t: now() });
+          box.removeAttribute('aria-busy');
+          if (!pl.isConnected) return close();
+          report(true); sentToTV = true; v.pause(); close();
+          toast('Sent to TV. Press Play there if needed.');
+        } catch (err) {
+          box.removeAttribute('aria-busy');
+          $$('button', box).forEach(b => { b.disabled = false; });
+          status.textContent = err.message;
+        }
+      };
+    });
+  });
+
   $('#pmoment') && ($('#pmoment').onclick = async () => { await post('/api/moments', { id: it.id, t: now() }); toast(`Saved moment at ${fmtT(now())}`); });
   if (seek) { seek.oninput = () => { $('#ptime').textContent = fmtT(+seek.value); }; seek.onchange = () => seekTo(+seek.value); }
   // ----- preview pictures above the time bar while you point at it or drag it
@@ -1157,7 +1221,7 @@ function mountPlayer(it, startT, from) {
     if (e.target.closest('.dialog')) return;
     poke();
     const k = e.key;
-    if (k === ' ' || k === 'k' || k === 'MediaPlayPause') { if (e.target.tagName === 'BUTTON' && k === ' ') return; e.preventDefault(); v.paused ? v.play() : v.pause(); }
+    if (k === ' ' || k === 'k' || k === 'MediaPlayPause' || (k === 'Enter' && (e.target === pl || e.target === v || e.target === document.body))) { if (e.target.tagName === 'BUTTON' && k === ' ') return; e.preventDefault(); v.paused ? v.play() : v.pause(); }
     else if (e.shiftKey && vv && k.startsWith('Arrow')) { e.preventDefault(); vv.panBy(k === 'ArrowLeft' ? 60 : k === 'ArrowRight' ? -60 : 0, k === 'ArrowUp' ? 60 : k === 'ArrowDown' ? -60 : 0); }
     else if (k === '+' || k === '=') zoomBy(1.25);
     else if (k === '-' || k === '_') zoomBy(0.8);

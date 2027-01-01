@@ -84,10 +84,75 @@ public class PlayerActivity extends Activity {
             @Override public void onPlaybackStateChanged(int s) { if (s == Player.STATE_ENDED) { save(true); finish(); } }
         });
         view.setPlayer(new Wrapped(exo));
+        addCastButton();
         String title = getIntent().getStringExtra(X_TITLE);
         if (title != null && !title.isEmpty()) setTitle(title);
         start(Math.max(0, (long) (getIntent().getDoubleExtra(X_START, 0) * 1000)));
         ui.postDelayed(saver, 10000);
+    }
+
+    private void addCastButton() {
+        android.widget.Button cast = new android.widget.Button(this);
+        cast.setText("Cast to TV");
+        android.widget.FrameLayout.LayoutParams params = new android.widget.FrameLayout.LayoutParams(
+                -2, -2, android.view.Gravity.TOP | android.view.Gravity.END);
+        params.topMargin = params.rightMargin = (int) (16 * getResources().getDisplayMetrics().density);
+        view.addView(cast, params);
+        view.setControllerVisibilityListener((PlayerView.ControllerVisibilityListener) cast::setVisibility);
+        cast.setOnClickListener(v -> {
+            android.widget.EditText input = new android.widget.EditText(this);
+            input.setHint("6-digit TV code");
+            input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+            input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(6)});
+            android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
+                    .setTitle("Cast to TV")
+                    .setMessage("Open " + base + "/cast in Silk or your TV browser using the same profile. Use the TV remote after connecting.")
+                    .setView(input).setNegativeButton("Cancel", null).setPositiveButton("Send", null).show();
+            dialog.getButton(-1).setOnClickListener(button -> {
+                String code = input.getText().toString();
+                if (!code.matches("[0-9]{6}")) { input.setError("Enter six digits"); return; }
+                button.setEnabled(false);
+                dialog.setCancelable(false);
+                dialog.getButton(-2).setEnabled(false);
+                double seconds = position() / 1000.0;
+                bg.execute(() -> {
+                    boolean sent = false;
+                    try {
+                        String data = new JSONObject().put("code", code).put("id", id).put("t", seconds).toString();
+                        sent = postJson(base + "/api/cast/send", data) == 200;
+                    } catch (Exception ignored) {}
+                    final boolean ok = sent;
+                    ui.post(() -> {
+                        if (exo == null || isFinishing()) return;
+                        if (ok) {
+                            dialog.dismiss();
+                            Toast.makeText(this, "Sent to TV. Press Play there if needed.", Toast.LENGTH_LONG).show();
+                            exo.pause();
+                            finish();
+                        } else {
+                            dialog.setCancelable(true);
+                            dialog.getButton(-2).setEnabled(true);
+                            button.setEnabled(true);
+                            input.setError("Check the TV code, connection and profile");
+                        }
+                    });
+                });
+            });
+        });
+    }
+
+    private int postJson(String url, String json) throws Exception {
+        HttpURLConnection c = Net.open(url, token, pin, 8000, new String[1]);
+        try {
+            String ck = android.webkit.CookieManager.getInstance().getCookie(url);
+            if (ck != null) c.setRequestProperty("Cookie", ck);
+            c.setRequestMethod("POST"); c.setDoOutput(true);
+            c.setRequestProperty("Content-Type", "application/json");
+            byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
+            c.setFixedLengthStreamingMode(bytes.length);
+            try (OutputStream o = c.getOutputStream()) { o.write(bytes); }
+            return c.getResponseCode();
+        } finally { c.disconnect(); }
     }
 
     private void start(long atMs) {
@@ -184,15 +249,7 @@ public class PlayerActivity extends Activity {
         try { json = new JSONObject().put("id", id).put("pos", pos / 1000.0).put("dur", dur / 1000.0).toString(); } catch (Exception e) { return; }
         bg.execute(() -> {
             try {
-                HttpURLConnection c = Net.open(url, token, pin, 8000, new String[1]);
-                String ck = android.webkit.CookieManager.getInstance().getCookie(url);
-                if (ck != null) c.setRequestProperty("Cookie", ck);
-                c.setRequestMethod("POST"); c.setDoOutput(true);
-                c.setRequestProperty("Content-Type", "application/json");
-                byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
-                c.setFixedLengthStreamingMode(bytes.length);
-                try (OutputStream o = c.getOutputStream()) { o.write(bytes); }
-                c.getResponseCode(); c.disconnect();
+                postJson(url, json);
             } catch (Exception ignored) {}
         });
     }

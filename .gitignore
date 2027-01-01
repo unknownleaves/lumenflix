@@ -5,3 +5,7 @@ node_modules/
 .DS_Store
 .env
 tools/lf-translate
+
+android/.gradle/
+android/app/build/
+android/build/
