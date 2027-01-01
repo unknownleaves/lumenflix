@@ -92,6 +92,7 @@ public class PlayerActivity extends Activity {
         useHevc = !supportsDolbyVisionDisplay() || id.equals(getPreferences(MODE_PRIVATE).getString("lastHevc", ""));
         addStartupStatus();
         createPlayer(null);
+        addQualityButton();
         addCastButton();
         String title = getIntent().getStringExtra(X_TITLE);
         if (title != null && !title.isEmpty()) setTitle(title);
@@ -189,6 +190,77 @@ public class PlayerActivity extends Activity {
         view.setPlayer(new Wrapped(exo));
     }
 
+    private final PlaybackQuality quality = new PlaybackQuality();
+    private final java.util.concurrent.atomic.AtomicLong received = new java.util.concurrent.atomic.AtomicLong();
+    private int qualityWidth, sourceWidth;
+    private long originalBps;
+    private boolean automatic, receivedMedia;
+    private android.widget.Button qualityButton;
+
+    private String qualityName() {
+        return qualityWidth == 0 ? "Original" : qualityWidth == PlaybackQuality.HD ? "720p" : "480p";
+    }
+
+    private void updateQualityLabel() {
+        if (qualityButton != null) qualityButton.setText((automatic ? "Auto · " : "") + qualityName());
+    }
+
+    private void switchQuality(int width) {
+        if (qualityWidth == width || failure != null || isFinishing()) return;
+        long at = position();
+        boolean play = exo.getPlayWhenReady();
+        qualityWidth = width;
+        mode = width == 0 ? 0 : 2;
+        start(at);
+        if (!play) exo.pause();
+        updateQualityLabel();
+    }
+
+    private final Runnable sampleQuality = new Runnable() {
+        @Override public void run() {
+            if (exo == null || isFinishing()) return;
+            long bytes = received.getAndSet(0);
+            receivedMedia |= bytes > 0;
+            if (automatic && receivedMedia && !background && failure == null && exo.getPlayWhenReady()
+                    && exo.getPlayerError() == null && !switchingToHevc && !exo.isPlayingAd()
+                    && (knownDur * 1000 - position() > 15000)) {
+                int next = quality.sample(qualityWidth, exo.getTotalBufferedDuration(),
+                        exo.getPlaybackState() == Player.STATE_BUFFERING, exo.isPlaying(),
+                        bytes, originalBps, sourceWidth);
+                switchQuality(next);
+            } else quality.resetWindow();
+            ui.postDelayed(this, 1000);
+        }
+    };
+
+    private void addQualityButton() {
+        sourceWidth = getIntent().getIntExtra("sourceWidth", 0);
+        if (!canConvert || sourceWidth <= PlaybackQuality.SD || knownDur <= 0) return;
+        originalBps = (long) (8.0 * getIntent().getLongExtra("fileSize", 0) / knownDur);
+        automatic = getPreferences(MODE_PRIVATE).getBoolean("autoQuality", true);
+        qualityButton = new android.widget.Button(this);
+        android.widget.FrameLayout.LayoutParams layout = new android.widget.FrameLayout.LayoutParams(
+                -2, -2, android.view.Gravity.TOP | android.view.Gravity.START);
+        layout.leftMargin = layout.topMargin = (int) (16 * getResources().getDisplayMetrics().density);
+        view.addView(qualityButton, layout);
+        updateQualityLabel();
+        qualityButton.setOnClickListener(v -> {
+            String[] labels = sourceWidth > PlaybackQuality.HD
+                    ? new String[]{"Auto · adapt to connection", "Original only", "720p", "480p"}
+                    : new String[]{"Auto · adapt to connection", "Original only", "480p"};
+            new android.app.AlertDialog.Builder(this).setTitle("Video quality")
+                    .setItems(labels, (dialog, index) -> {
+                        automatic = index == 0;
+                        getPreferences(MODE_PRIVATE).edit().putBoolean("autoQuality", automatic).apply();
+                        quality.resetWindow();
+                        if (!automatic) switchQuality(index == 1 ? 0 : labels[index].equals("720p")
+                                ? PlaybackQuality.HD : PlaybackQuality.SD);
+                        updateQualityLabel();
+                    }).show();
+        });
+        ui.postDelayed(sampleQuality, 1000);
+    }
+
     private void addCastButton() {
         android.widget.Button cast = new android.widget.Button(this);
         cast.setText("Cast to TV");
@@ -196,7 +268,10 @@ public class PlayerActivity extends Activity {
                 -2, -2, android.view.Gravity.TOP | android.view.Gravity.END);
         params.topMargin = params.rightMargin = (int) (16 * getResources().getDisplayMetrics().density);
         view.addView(cast, params);
-        view.setControllerVisibilityListener((PlayerView.ControllerVisibilityListener) cast::setVisibility);
+        view.setControllerVisibilityListener((PlayerView.ControllerVisibilityListener) visibility -> {
+            cast.setVisibility(visibility);
+            if (qualityButton != null && (mode == 0 || qualityWidth > 0)) qualityButton.setVisibility(visibility);
+        });
         cast.setOnClickListener(v -> chooseScreen());
     }
 
@@ -328,11 +403,15 @@ public class PlayerActivity extends Activity {
 
     private void start(long atMs) {
         seekGeneration++;
+        quality.resetWindow();
+        received.set(0);
+        receivedMedia = false;
         String url;
         if (mode == 0) { url = base + "/stream/" + id; offsetMs = 0; }
         else {
             offsetMs = atMs;
-            url = base + "/stream/" + id + "/convert?t=" + (atMs / 1000.0) + "&a=0" + (mode == 2 ? "&full=1&w=1920" : "");
+            url = base + "/stream/" + id + "/convert?t=" + (atMs / 1000.0) + "&a=0";
+            if (mode == 2) url += qualityWidth > 0 ? "&full=1&auto=1&w=" + qualityWidth : "&full=1&w=1920";
         }
         checkedTracks = false;
         subtitleSelected = false;
@@ -346,7 +425,7 @@ public class PlayerActivity extends Activity {
         DefaultMediaSourceFactory factory = useHevc && mode == 0
                 ? new DefaultMediaSourceFactory(this, new HevcBaseLayer())
                 : new DefaultMediaSourceFactory(this);
-        factory.setDataSourceFactory(() -> new NetDataSource(t, p, agent));
+        factory.setDataSourceFactory(() -> new NetDataSource(t, p, agent, received));
         // A converted response is generated from a timestamp, not a seekable file.
         // Never let a byte retry start another ffmpeg process from the beginning.
         if (mode != 0) factory.setLoadErrorHandlingPolicy(
@@ -461,6 +540,16 @@ public class PlayerActivity extends Activity {
 
     private void fallback(PlaybackException error) {
         if (switchingToHevc || failure != null || isFinishing()) return;
+        // A busy NAS or unavailable lower rendition must not strand the viewer.
+        if (automatic && qualityWidth != 0) {
+            automatic = false;
+            ui.post(() -> {
+                if (exo == null || isFinishing()) return;
+                Toast.makeText(this, "Lower quality unavailable. Resuming original.", Toast.LENGTH_SHORT).show();
+                switchQuality(0);
+            });
+            return;
+        }
         Format format = error instanceof ExoPlaybackException
                 ? ((ExoPlaybackException) error).rendererFormat : null;
         String mime = format == null ? null : format.sampleMimeType;
@@ -518,7 +607,9 @@ public class PlayerActivity extends Activity {
                 .setMessage(message)
                 .setPositiveButton("Retry original", (dialog, which) -> {
                     failure = null;
-                    mode = 0;
+                    automatic = false;
+                    qualityWidth = mode = 0;
+                    updateQualityLabel();
                     start(at);
                 })
                 .setNegativeButton("Back", (dialog, which) -> finish())
@@ -526,6 +617,9 @@ public class PlayerActivity extends Activity {
         if (offer != 0) {
             prompt.setNeutralButton(offer == 1 ? "Adapt audio/container" : "Convert video", (dialog, which) -> {
                 failure = null;
+                automatic = false;
+                qualityWidth = 0;
+                if (qualityButton != null) qualityButton.setVisibility(View.GONE);
                 mode = offer;
                 jumpTo(at);
             });

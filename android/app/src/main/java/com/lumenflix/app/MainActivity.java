@@ -868,6 +868,8 @@ public class MainActivity extends Activity {
         i.putExtra(PlayerActivity.X_PIN, cfg.certFp);
         try { i.putExtra(PlayerActivity.X_START, Double.parseDouble(u.getQueryParameter("t"))); } catch (Exception ignored) {}
         try { i.putExtra(PlayerActivity.X_DUR, Double.parseDouble(u.getQueryParameter("dur"))); } catch (Exception ignored) {}
+        try { i.putExtra("fileSize", Long.parseLong(u.getQueryParameter("size"))); } catch (NumberFormatException ignored) {}
+        try { i.putExtra("sourceWidth", Integer.parseInt(u.getQueryParameter("width"))); } catch (NumberFormatException ignored) {}
         i.putExtra(PlayerActivity.X_TITLE, u.getQueryParameter("title"));
         i.putExtra(PlayerActivity.X_CONVERT, "1".equals(u.getQueryParameter("conv")));
         String sub = u.getQueryParameter("sub");

@@ -26,8 +26,10 @@ final class NetDataSource extends BaseDataSource {
     private long left;
     private boolean opened;
 
-    NetDataSource(String token, String pin, String agent) {
+    private final java.util.concurrent.atomic.AtomicLong received;
+    NetDataSource(String token, String pin, String agent, java.util.concurrent.atomic.AtomicLong received) {
         super(true);
+        this.received = received;
         this.token = token;
         this.pin = pin;
         this.agent = agent;
@@ -83,6 +85,7 @@ final class NetDataSource extends BaseDataSource {
         if (r < 0 && left > 0) throw new java.io.EOFException("Video interrupted");
         if (r < 0) return C.RESULT_END_OF_INPUT;
         if (left != C.LENGTH_UNSET) left -= r;
+        received.addAndGet(r);
         bytesTransferred(r);
         return r;
     }

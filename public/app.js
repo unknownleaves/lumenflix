@@ -1028,7 +1028,7 @@ function mountPlayer(it, startT, from) {
   const appV = +((navigator.userAgent.match(/LumenflixApp\/1\.(\d+)/) || [])[1] || 0);
   const nativeOK = appV >= 13 && !it.live && !it.vr?.label;
   // Use the in-app decoder before opening a relay stream or applying a browser-only conversion plan.
-  const nativeFirst = nativeOK && (S.server.security?.remote || P.mode !== 'direct' || plan.warn);
+  const nativeFirst = nativeOK && ((appV >= 33 && conv().full && it.video?.w > 854) || S.server.security?.remote || P.mode !== 'direct' || plan.warn);
   let handedOff = false;
   function playInApp(t) {
     if (handedOff) return 'native'; handedOff = true;
@@ -1036,7 +1036,7 @@ function mountPlayer(it, startT, from) {
     // Android may suspend JS immediately. A reload on return must not launch the movie again.
     const back = it.private && it.folderId ? '/folder/' + it.folderId : '/title/' + (it.showId || it.id);
     history.replaceState({}, '', back);
-    location.href = `/app/play/${it.id}?t=${Math.floor(t || 0)}&dur=${Math.round(dur() || 0)}&title=${encodeURIComponent(it.title || '')}&remux=${conv().remux ? 1 : 0}&conv=${conv().full ? 1 : 0}${P.sub ? '&sub=' + P.sub : ''}`;
+    location.href = `/app/play/${it.id}?t=${Math.floor(t || 0)}&dur=${Math.round(dur() || 0)}&title=${encodeURIComponent(it.title || '')}&size=${it.size || 0}&width=${it.video?.w || 0}&remux=${conv().remux ? 1 : 0}&conv=${conv().full ? 1 : 0}${P.sub ? '&sub=' + P.sub : ''}`;
     setTimeout(() => { if (pl.isConnected && location.pathname === back) route(); }, 400);
     return 'native';
   }
