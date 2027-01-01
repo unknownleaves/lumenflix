@@ -959,7 +959,7 @@ function mountPlayer(it, startT, from) {
           <button class="pib" id="pfull" aria-label="Full screen">${I.full(24)}</button>
         </div></div></div></div>`;
   const pl = $('#pl'), v = $('#v'), seek = $('#seek');
-  const modeText = () => ({ direct: 'Direct play · no converting', remux: plan.why === 'container' && it.audio?.[P.audio]?.codec === 'aac' ? 'Repackaged for this browser · picture and sound unchanged' : 'Playing with converted sound', convert: S.server.convert?.hw ? `Converting on the ${S.server.convert.engine}` : 'Converting video on the processor', live: 'Live' }[P.mode]);
+  const modeText = () => ({ direct: 'Direct play · no converting', remux: plan.why === 'container' && it.audio?.[P.audio]?.codec === 'aac' ? 'Repackaged for this browser · picture and sound unchanged' : 'Playing with converted sound', convert: S.server.convert?.hw ? `Your NAS is converting this video on its ${S.server.convert.engine.replace(/^Rockchip |^Intel /, '')}` : 'Your NAS is converting this video on its processor (slower)' + (S.me?.admin ? ' · Settings › Playback shows why' : ''), live: 'Live' }[P.mode]);
   // subtitles: we load VTT ourselves so cue times can be shifted when playing a converted stream
   let subCues = [];
   const track = v.addTextTrack('subtitles', 'Subtitles', 'en'); track.mode = 'hidden';
