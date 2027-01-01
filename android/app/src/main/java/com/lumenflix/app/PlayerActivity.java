@@ -265,8 +265,10 @@ public class PlayerActivity extends Activity {
                 new MediaItem.SubtitleConfiguration.Builder(android.net.Uri.parse(base + "/subs/" + id + "/" + sub + ".vtt"))
                     .setMimeType(MimeTypes.TEXT_VTT).setLanguage("en").setSelectionFlags(C.SELECTION_FLAG_DEFAULT | C.SELECTION_FLAG_FORCED).build()));
         }
-        DefaultMediaSourceFactory factory = new DefaultMediaSourceFactory(this)
-                .setDataSourceFactory(() -> new NetDataSource(t, p, agent));
+        DefaultMediaSourceFactory factory = useHevc && mode == 0
+                ? new DefaultMediaSourceFactory(this, new HevcBaseLayer())
+                : new DefaultMediaSourceFactory(this);
+        factory.setDataSourceFactory(() -> new NetDataSource(t, p, agent));
         // A converted response is generated from a timestamp, not a seekable file.
         // Never let a byte retry start another ffmpeg process from the beginning.
         if (mode != 0) factory.setLoadErrorHandlingPolicy(
@@ -311,8 +313,24 @@ public class PlayerActivity extends Activity {
     }
 
     // Never change the server stream because of a track report or an error callback.
+    private boolean useHevc, switchingToHevc;
+
+    private boolean retryHevc(Format format) {
+        if (mode != 0 || useHevc || !HevcBaseLayer.compatible(format)) return false;
+        useHevc = switchingToHevc = true;
+        long at = position();
+        // Leave the Media3 callback before replacing its source. A track event and
+        // an error can describe the same failure, so schedule only one retry.
+        ui.post(() -> {
+            if (exo == null || isFinishing()) return;
+            switchingToHevc = false;
+            start(at);
+        });
+        return true;
+    }
+
     private void checkTracks(Tracks tracks) {
-        if (checkedTracks || mode == 2 || tracks.getGroups().isEmpty() || failure != null) return;
+        if (switchingToHevc || checkedTracks || mode == 2 || tracks.getGroups().isEmpty() || failure != null) return;
         Format audio = null, video = null;
         boolean audioOK = false, videoOK = false;
         for (Tracks.Group group : tracks.getGroups()) {
@@ -327,6 +345,7 @@ public class PlayerActivity extends Activity {
         if (audio == null && video == null) return;
         checkedTracks = true;
         if (video != null && !videoOK) {
+            if (retryHevc(video)) return;
             showFailure("Android found no supported video decoder for " + describe(video), canConvert ? 2 : 0);
         } else if (mode == 0 && audio != null && !audioOK) {
             showFailure("Android found no supported audio decoder for " + describe(audio), canRemux ? 1 : 0);
@@ -342,7 +361,7 @@ public class PlayerActivity extends Activity {
     }
 
     private void fallback(PlaybackException error) {
-        if (failure != null || isFinishing()) return;
+        if (switchingToHevc || failure != null || isFinishing()) return;
         Format format = error instanceof ExoPlaybackException
                 ? ((ExoPlaybackException) error).rendererFormat : null;
         String mime = format == null ? null : format.sampleMimeType;
@@ -353,6 +372,8 @@ public class PlayerActivity extends Activity {
                 || error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES
                 || error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED
                 || error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED;
+
+        if (decoder && retryHevc(format)) return;
 
         // Initialization fallback is handled by Media3. A decoder can also fail
         // after starting. Try a different installed decoder once on the original.
