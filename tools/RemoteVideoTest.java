@@ -11,6 +11,7 @@ public final class RemoteVideoTest {
     public static void main(String[] args) throws Exception {
         byte[] file = new byte[5000123];
         new Random(123).nextBytes(file);
+        java.util.List<Integer> lengths = new java.util.concurrent.CopyOnWriteArrayList<>();
         AtomicInteger requests = new AtomicInteger();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
@@ -25,6 +26,7 @@ public final class RemoteVideoTest {
                 if (path.equals("/ignored")) { exchange.sendResponseHeaders(200, -1); return; }
                 String[] range = exchange.getRequestHeaders().getFirst("Range").substring(6).split("-");
                 int start = Integer.parseInt(range[0]);
+                lengths.add(Integer.parseInt(range[1]) - start + 1);
                 int end = Math.min(file.length - 1, Math.min(start + 999999, Integer.parseInt(range[1])));
                 int count = end - start + 1;
                 exchange.getResponseHeaders().set("Content-Range", "bytes " + start + "-" + end + "/" + file.length);
@@ -45,6 +47,8 @@ public final class RemoteVideoTest {
                         int n;
                         while ((n = source.read(buffer, 0, buffer.length)) != -1) data.write(buffer, 0, n);
                         assert path.equals("/movie");
+                        assert lengths.get(0) == 512 * 1024;
+                        assert lengths.get(1) == 4 * 1024 * 1024;
                         assert size == file.length - 71 && requests.get() == 6;
                         assert Arrays.equals(data.toByteArray(), Arrays.copyOfRange(file, 71, file.length));
                     } catch (IOException e) {

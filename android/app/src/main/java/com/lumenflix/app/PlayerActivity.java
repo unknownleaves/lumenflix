@@ -79,16 +79,74 @@ public class PlayerActivity extends Activity {
         view = new PlayerView(this);
         view.setBackgroundColor(Color.BLACK);
         view.setShowSubtitleButton(true);
+        view.setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING);
         view.setControllerShowTimeoutMs(3500);
         setContentView(view);
         hideBars();
 
+        // For Profile 8, avoid opening the whole stream twice on non-DV displays.
+        useHevc = !supportsDolbyVisionDisplay() || id.equals(getPreferences(MODE_PRIVATE).getString("lastHevc", ""));
+        addStartupStatus();
         createPlayer(null);
         addCastButton();
         String title = getIntent().getStringExtra(X_TITLE);
         if (title != null && !title.isEmpty()) setTitle(title);
         start(Math.max(0, (long) (getIntent().getDoubleExtra(X_START, 0) * 1000)));
         ui.postDelayed(saver, 10000);
+    }
+
+    private android.widget.TextView startup;
+    private boolean firstFrame, background, resumeWhenVisible;
+    private long waitingSince;
+
+    private boolean supportsDolbyVisionDisplay() {
+        android.view.Display display = getWindowManager().getDefaultDisplay();
+        for (int type : display.getHdrCapabilities().getSupportedHdrTypes()) {
+            if (type == android.view.Display.HdrCapabilities.HDR_TYPE_DOLBY_VISION) return true;
+        }
+        return false;
+    }
+
+    private void addStartupStatus() {
+        startup = new android.widget.TextView(this);
+        startup.setTextColor(Color.WHITE);
+        startup.setBackgroundColor(0xB0000000);
+        startup.setPadding(24, 10, 24, 10);
+        startup.setVisibility(View.GONE);
+        android.widget.FrameLayout.LayoutParams layout = new android.widget.FrameLayout.LayoutParams(
+                -2, -2, android.view.Gravity.TOP | android.view.Gravity.CENTER_HORIZONTAL);
+        layout.topMargin = (int) (19 * getResources().getDisplayMetrics().density);
+        view.addView(startup, layout);
+    }
+
+    private final Runnable updateStartup = new Runnable() {
+        @Override public void run() {
+            if (exo == null || isFinishing()) return;
+            if (background || failure != null || !exo.getPlayWhenReady() || firstFrame) {
+                startup.setVisibility(View.GONE);
+                return;
+            }
+            long buffered = exo.getTotalBufferedDuration();
+            long waited = android.os.SystemClock.elapsedRealtime() - waitingSince;
+            Format video = exo.getVideoFormat();
+            // Only try the compatible base layer when data is already available.
+            // Slow downloads must not trigger a stream restart.
+            if (waited >= 8000 && buffered >= 2500 && retryHevc(video)) return;
+            String label = buffered == 0 ? "Waiting for video…" :
+                    "Buffered " + (buffered / 1000) + " s · Opening video…";
+            if (waited >= 12000 && buffered >= 2500 && video != null)
+                label = "Waiting for first frame · " + video.width + "×" + video.height;
+            startup.setText(label);
+            startup.setVisibility(View.VISIBLE);
+            ui.postDelayed(this, 1000);
+        }
+    };
+
+    private void watchStartup() {
+        ui.removeCallbacks(updateStartup);
+        waitingSince = android.os.SystemClock.elapsedRealtime();
+        startup.setVisibility(View.GONE);
+        if (!firstFrame && !background) ui.postDelayed(updateStartup, 800);
     }
 
     private void createPlayer(String softwareMime) {
@@ -103,8 +161,23 @@ public class PlayerActivity extends Activity {
                 return codecs;
             });
         }
-        exo = new ExoPlayer.Builder(this, renderers).build();
+        // Start with one second of media, keeping the normal larger buffer for recovery.
+        androidx.media3.exoplayer.DefaultLoadControl loadControl = new androidx.media3.exoplayer.DefaultLoadControl.Builder()
+                .setBufferDurationsMs(50000, 50000, 1000, 5000).build();
+        exo = new ExoPlayer.Builder(this, renderers).setLoadControl(loadControl).build();
         exo.addListener(new Player.Listener() {
+            @Override public void onRenderedFirstFrame() {
+                firstFrame = true;
+                ui.removeCallbacks(updateStartup);
+                startup.setVisibility(View.GONE);
+                if (mode == 0 && retriedHevc) {
+                    getPreferences(MODE_PRIVATE).edit().putString("lastHevc", id).apply();
+                    retriedHevc = false;
+                }
+            }
+            @Override public void onPlayWhenReadyChanged(boolean ready, int reason) {
+                if (!firstFrame) watchStartup();
+            }
             @Override public void onTracksChanged(Tracks tracks) { checkTracks(tracks); }
             @Override public void onPlayerError(PlaybackException e) { fallback(e); }
             @Override public void onPlaybackStateChanged(int s) { if (s == Player.STATE_ENDED) { save(true); finish(); } }
@@ -274,9 +347,12 @@ public class PlayerActivity extends Activity {
         if (mode != 0) factory.setLoadErrorHandlingPolicy(
                 new androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy(0));
         MediaSource src = factory.createMediaSource(mi.build());
+        firstFrame = false;
         exo.setMediaSource(src, mode == 0 ? atMs : 0);
         exo.prepare();
-        exo.setPlayWhenReady(true);
+        if (background) resumeWhenVisible = true;
+        exo.setPlayWhenReady(!background);
+        watchStartup();
     }
 
     /**
@@ -313,11 +389,11 @@ public class PlayerActivity extends Activity {
     }
 
     // Never change the server stream because of a track report or an error callback.
-    private boolean useHevc, switchingToHevc;
+    private boolean useHevc, switchingToHevc, retriedHevc;
 
     private boolean retryHevc(Format format) {
         if (mode != 0 || useHevc || !HevcBaseLayer.compatible(format)) return false;
-        useHevc = switchingToHevc = true;
+        useHevc = switchingToHevc = retriedHevc = true;
         long at = position();
         // Leave the Media3 callback before replacing its source. A track event and
         // an error can describe the same failure, so schedule only one retry.
@@ -458,8 +534,21 @@ public class PlayerActivity extends Activity {
         });
     }
 
-    @Override protected void onPause() { super.onPause(); save(true); if (exo != null) exo.pause(); }
-    @Override protected void onResume() { super.onResume(); hideBars(); }
+    @Override protected void onPause() {
+        background = true;
+        resumeWhenVisible = exo != null && exo.getPlayWhenReady() && !firstFrame;
+        if (exo != null) exo.pause();
+        save(true);
+        super.onPause();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        background = false;
+        hideBars();
+        if (resumeWhenVisible && exo != null && failure == null) exo.play();
+        resumeWhenVisible = false;
+    }
     @Override protected void onDestroy() {
         seekGeneration++;
         ui.removeCallbacksAndMessages(null);

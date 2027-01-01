@@ -15,11 +15,14 @@ final class RemoteVideo implements AutoCloseable {
     private final Connection connection;
     private HttpURLConnection http;
     private InputStream stream;
+    private boolean initial;
     private long position, end, partEnd, total = -1;
 
     RemoteVideo(Connection connection) { this.connection = connection; }
 
     long open(long start, long length) throws IOException {
+        initial = true;
+        total = -1;
         position = start;
         end = length < 0 ? Long.MAX_VALUE : Math.addExact(start, length);
         next();
@@ -37,7 +40,10 @@ final class RemoteVideo implements AutoCloseable {
     private void next() throws IOException {
         close();
         http = connection.open();
-        long limit = Math.min(end, position + CHUNK);
+        // A relay may buffer its whole response. Fetch header/seek data first,
+        // then use larger reads for sustained playback.
+        long limit = Math.min(end, position + (initial ? 512 * 1024 : CHUNK));
+        initial = false;
         http.setRequestProperty("Range", "bytes=" + position + "-" + (limit - 1));
         http.setRequestProperty("Accept-Encoding", "identity");
         check(http);
