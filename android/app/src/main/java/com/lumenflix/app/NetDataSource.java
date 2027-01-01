@@ -50,7 +50,7 @@ final class NetDataSource extends BaseDataSource {
         uri = spec.uri;
         transferInitializing(spec);
         String path = uri.getPath();
-        if (path != null && path.matches("/stream/[^/]+") && !Net.isHomeUrl(uri.toString())) {
+        if (path != null && path.matches("/stream/[^/]+(/ready)?") && !Net.isHomeUrl(uri.toString())) {
             remote = new RemoteVideo(this::connect);
             left = remote.open(spec.position, spec.length);
             opened = true;

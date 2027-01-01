@@ -498,7 +498,7 @@ on(/^\/title\/(\w+)$/, async (m, q) => {
           <div class="thumb" style="--c:${bg};--f:${fg}"><span class="ph-title" style="font-size:16px">${it.private ? '' : 'E' + e.episode}</span>${imgTag(e.thumb)}${pct ? `<div class="bar"><i style="width:${pct}%"></i></div>` : ''}</div>
           <div class="t"><b>${it.private ? '' : e.episode + '. '}${esc(e.title)}</b><span class="muted" style="font-size:13px">${esc(fmtRun(e.runtime))}${p?.done ? ' · Watched' : ''}</span>${e.plot ? `<p>${esc(e.plot)}</p>` : ''}</div></a>`; }).join('')}</div></section>` : ''}
       ${it.cast?.length ? `<section class="stack"><h2 style="font-size:22px">Cast</h2><div class="cast">${it.cast.slice(0, 10).map((c) => `<div class="person"><span class="face" aria-hidden="true">${esc(c.name.split(' ').map((x) => x[0]).slice(0, 2).join(''))}${imgTag(c.img)}</span><span>${esc(c.name)}</span>${c.role ? `<span class="muted" style="font-size:13px">${esc(c.role)}</span>` : ''}</div>`).join('')}</div></section>` : ''}
-      ${S.me.admin && !it.private && (it.type === 'movie' || it.type === 'show') ? `<p class="muted" style="margin:0;font-size:14px">Wrong poster or details? Rename the ${it.type === 'show' ? 'show\u2019s folder' : 'file or its folder'} to the exact title and year, e.g. <code>${esc(it.type === 'show' ? 'Northbound (2023)' : 'The Long Harbour (2024)')}</code>, and it updates on the next scan. <button class="btn small" id="refreshinfo" style="margin-left:6px">Refresh info</button> <button class="btn small" id="playcheck">Check playback</button>${it.type === 'movie' ? ' <button class="btn small" id="settitle">Set the title</button>' : ''}${it.identifiedBy ? ` <span style="font-size:13px">Title found by: ${esc(it.identifiedBy)}</span>` : ''}${S.server.translateOn && it.type === 'movie' ? ' <button class="btn small" id="trbtn">Foreign-language subtitles</button>' : ''}</p>` : ''}
+      ${S.me.admin && !it.private && (it.type === 'movie' || it.type === 'show') ? `<p class="muted" style="margin:0;font-size:14px">Wrong poster or details? Rename the ${it.type === 'show' ? 'show\u2019s folder' : 'file or its folder'} to the exact title and year, e.g. <code>${esc(it.type === 'show' ? 'Northbound (2023)' : 'The Long Harbour (2024)')}</code>, and it updates on the next scan. <button class="btn small" id="refreshinfo" style="margin-left:6px">Refresh info</button> <button class="btn small" id="playcheck">Check playback</button>${prepareCtl(it)}${it.type === 'movie' ? ' <button class="btn small" id="settitle">Set the title</button>' : ''}${it.identifiedBy ? ` <span style="font-size:13px">Title found by: ${esc(it.identifiedBy)}</span>` : ''}${S.server.translateOn && it.type === 'movie' ? ' <button class="btn small" id="trbtn">Foreign-language subtitles</button>' : ''}</p>` : ''}
       ${S.me.admin && it.private && it.type === 'episode' ? `<p class="muted" style="margin:0;font-size:14px">Wrong name or cast? <button class="btn small" id="editpriv">Edit name &amp; cast</button>${it.identifiedBy ? ` <span style="font-size:13px">Found by: ${esc(it.identifiedBy)}</span>` : ''}</p>` : ''}
       ${S.me.admin && S.profiles.length > 1 ? `<p class="muted" style="margin:0;font-size:14px">Not for everyone? <button class="btn small" id="hidefor">${I.lock(15)}Hide from profiles…</button></p>` : ''}
       ${it.similar?.length ? `<section class="rowsec"><div class="rowhead"><h2 style="font-size:22px">More like this</h2></div><div class="scroller">${it.similar.map((s) => posterCard(s)).join('')}</div></section>` : ''}
@@ -542,6 +542,11 @@ on(/^\/title\/(\w+)$/, async (m, q) => {
     await api('/api/identify/' + it.id, { method: 'POST', body: { title: m ? m[1] : t.trim(), year: m ? m[2] : '' } }); toast('Saved. Fetching its poster and cast…'); setTimeout(route, 4000);
   });
   $('#playcheck')?.addEventListener('click', () => playCheck(it));
+  $$('[data-prepare]').forEach((b) => b.addEventListener('click', async () => {
+    const remove = b.dataset.prepare === 'remove';
+    if (remove && !confirm('Delete the phone-ready copy of this title? The original is not touched.')) return;
+    try { await api('/api/prepare/' + it.id, { method: 'POST', body: { action: remove ? 'remove' : 'make' } }); toast(remove ? 'Copy deleted' : 'Preparing for phones. It carries on in the background.'); setTimeout(route, 500); } catch (e) { toast(e.message); }
+  }));
   $('#refreshinfo')?.addEventListener('click', async () => { await post('/api/refresh/' + it.id); toast('Looking it up again…'); setTimeout(route, 4000); });
   bindFolder(it.folder);
   $('#season')?.addEventListener('change', (e) => go(`/title/${it.id}?s=${e.target.value}`, true));
@@ -595,6 +600,15 @@ async function editModelProfile(f) {
     };
   });
   if (saved !== null && saved !== undefined) { toast('Profile saved'); route(); }
+}
+// Admins: the phone-ready copy of this title (see Settings › Playback)
+function prepareCtl(it) {
+  const p = it.prepare; if (!p || !S.server.hasFfmpeg) return '';
+  const gb = (n) => (n / 1e9).toFixed(1) + ' GB';
+  if (p.state === 'ready') return ` <span style="font-size:13px;color:var(--ok)">✓ Phone-ready copy (${p.w >= 1900 ? '1080p' : p.w + 'p wide'}, ${gb(p.size)})</span> <button class="btn small" data-prepare="remove">Delete copy</button>`;
+  if (p.state === 'working' || p.state === 'paused') return ` <span style="font-size:13px">Preparing for phones… ${p.pct || 0}%${p.state === 'paused' ? ' (paused while someone watches)' : ''}</span>`;
+  if (p.state === 'queued') return ' <span style="font-size:13px">Waiting to prepare for phones</span>';
+  return ` <button class="btn small" data-prepare="make" title="Makes a 1080p copy in the background, so phones and the remote link play it smoothly">Prepare for phones</button>${p.state === 'failed' ? ` <span style="font-size:12px;color:var(--live)">Last try failed: ${esc(p.error || '')}</span>` : ''}`;
 }
 // Admins: try this title's file every way Lumenflix can play it and show what happened, in plain words.
 async function playCheck(it) {
@@ -923,7 +937,11 @@ function mountPlayer(it, startT, from) {
   document.title = `${it.type === 'episode' ? it.showTitle : it.title} · Lumenflix`;
   const plan = it.playback || { mode: 'direct' };
   const P = { repeat: 'off', mode: plan.mode === 'convert' ? 'convert' : plan.mode === 'remux' ? 'remux' : plan.mode === 'live' ? 'live' : 'direct', audio: 0, offset: 0, sub: null, speed: 1, ended: false, upnextShown: false };
-  const dur = () => it.duration || (P.mode === 'direct' && isFinite(v.duration) ? v.duration : 0);
+  // A phone-ready copy (made in the background, see Settings › Playback) beats converting while you watch, and beats
+  // pulling a 4K original through the remote link.
+  const viaRemote = !!S.server.security?.remote;
+  if (it.ready && !it.live && !it.vr?.label && (P.mode === 'convert' || (viaRemote && ((it.video?.w || 0) > 1920 || P.mode !== 'direct')))) P.mode = 'ready';
+  const dur = () => it.duration || ((P.mode === 'direct' || P.mode === 'ready') && isFinite(v.duration) ? v.duration : 0);
   const now = () => P.offset + (v.currentTime || 0);
   const title = it.type === 'episode' ? it.showTitle : it.title;
   const sub = it.private ? it.title : it.type === 'episode' ? `${epCode(it)} · ${it.title}` : it.live ? 'Live TV' : [it.year, it.type === 'video' ? it.album : ''].filter(Boolean).join(' · ');
@@ -959,7 +977,7 @@ function mountPlayer(it, startT, from) {
           <button class="pib" id="pfull" aria-label="Full screen">${I.full(24)}</button>
         </div></div></div></div>`;
   const pl = $('#pl'), v = $('#v'), seek = $('#seek');
-  const modeText = () => ({ direct: 'Direct play · no converting', remux: plan.why === 'container' && it.audio?.[P.audio]?.codec === 'aac' ? 'Repackaged for this browser · picture and sound unchanged' : 'Playing with converted sound', convert: S.server.convert?.hw ? `Your NAS is converting this video on its ${S.server.convert.engine.replace(/^Rockchip |^Intel /, '')}` : 'Your NAS is converting this video on its processor (slower)' + (S.me?.admin ? ' · Settings › Playback shows why' : ''), live: 'Live' }[P.mode]);
+  const modeText = () => ({ ready: 'Phone-ready copy · no converting', direct: 'Direct play · no converting', remux: plan.why === 'container' && it.audio?.[P.audio]?.codec === 'aac' ? 'Repackaged for this browser · picture and sound unchanged' : 'Playing with converted sound', convert: S.server.convert?.hw ? `Your NAS is converting this video on its ${S.server.convert.engine.replace(/^Rockchip |^Intel /, '')}` : 'Your NAS is converting this video on its processor (slower)' + (S.me?.admin ? ' · Settings › Playback shows why' : ''), live: 'Live' }[P.mode]);
   // subtitles: we load VTT ourselves so cue times can be shifted when playing a converted stream
   let subCues = [];
   const track = v.addTextTrack('subtitles', 'Subtitles', 'en'); track.mode = 'hidden';
@@ -999,7 +1017,7 @@ function mountPlayer(it, startT, from) {
   function load(t) {
     P.ended = false;
     if (P.mode === 'live') { P.offset = 0; if (useHLS) startHLSPlay(`/live/${it.liveIdx}/hls`, {}); else v.src = `/live/${it.liveIdx}`; }
-    else if (P.mode === 'direct') { P.offset = 0; v.src = `/stream/${it.id}`; if (t) v.addEventListener('loadedmetadata', () => { v.currentTime = t; }, { once: true }); }
+    else if (P.mode === 'direct' || P.mode === 'ready') { P.offset = 0; v.src = `/stream/${it.id}${P.mode === 'ready' ? '/ready' : ''}`; if (t) v.addEventListener('loadedmetadata', () => { v.currentTime = t; }, { once: true }); }
     else {
       // Converted sound: the stream starts at the picture's keyframe just before t (the server says where), so
       // sound and picture start together and the clock stays right.
@@ -1019,7 +1037,7 @@ function mountPlayer(it, startT, from) {
   }
   function seekTo(t) {
     t = Math.max(0, Math.min(dur() ? dur() - 1 : t, t));
-    if (P.mode === 'direct') v.currentTime = t; else if (P.mode !== 'live') load(t);
+    if (P.mode === 'direct' || P.mode === 'ready') v.currentTime = t; else if (P.mode !== 'live') load(t);
   }
   // ---- when a file won't play: check what this browser supports, then try each fallback in turn ----
   const tried = new Set();
@@ -1037,7 +1055,8 @@ function mountPlayer(it, startT, from) {
     // Android may suspend JS immediately. A reload on return must not launch the movie again.
     const back = it.private && it.folderId ? '/folder/' + it.folderId : '/title/' + (it.showId || it.id);
     history.replaceState({}, '', back);
-    location.href = `/app/play/${it.id}?t=${Math.floor(t || 0)}&dur=${Math.round(dur() || 0)}&title=${encodeURIComponent(it.title || '')}&size=${it.size || 0}&width=${it.video?.w || 0}&remux=${conv().remux ? 1 : 0}&conv=${conv().full ? 1 : 0}${P.sub ? '&sub=' + P.sub : ''}`;
+    const readyApp = !!it.ready && (viaRemote || P.mode === 'ready');   // the app plays the light copy over the remote link
+    location.href = `/app/play/${it.id}?t=${Math.floor(t || 0)}&dur=${Math.round(dur() || 0)}&title=${encodeURIComponent(it.title || '')}&size=${readyApp ? it.ready.size : it.size || 0}&width=${readyApp ? it.ready.w : it.video?.w || 0}${readyApp ? '&ready=1' : ''}&remux=${conv().remux ? 1 : 0}&conv=${conv().full ? 1 : 0}${P.sub ? '&sub=' + P.sub : ''}`;
     setTimeout(() => { if (pl.isConnected && location.pathname === back) route(); }, 400);
     return 'native';
   }
@@ -1108,10 +1127,11 @@ function mountPlayer(it, startT, from) {
     if (nativeOK) return playInApp(now() || startT);
     if (v.error?.code === 2) return cantPlay('The connection was interrupted. Check your connection and retry.');
     tried.add(P.mode);
+    if (it.ready && !tried.has('ready')) { P.mode = 'ready'; toast('Playing the phone-ready copy…'); return load(now()); }
     const videoOK = browserCanPlayVideo();
     if (!tried.has('remux') && videoOK && conv().remux && P.mode === 'direct') { P.mode = 'remux'; toast('Switching to converted sound…'); return load(now()); }
     if (!tried.has('convert') && conv().full) { P.mode = 'convert'; toast('Converting this video while you watch…'); return load(now()); }
-    const why = (P.mode !== 'direct' ? await serverReason(v.currentSrc || v.src) : null) || (videoOK ? await checkConnection() : null);
+    const why = (P.mode !== 'direct' && P.mode !== 'ready' ? await serverReason(v.currentSrc || v.src) : null) || (videoOK ? await checkConnection() : null);
     lastErr = { code: v.error?.code, tried: [...tried] };
     cantPlay(why || (!sizeOK ? tooBig() : !videoOK ? `Its picture is in a format this browser doesn’t support${it.video?.codec === 'hevc' ? ' (HEVC/H.265 — Safari, Edge with the HEVC extension, and most TVs and phones can play it)' : ''}.` : !S.server.hasFfmpeg ? 'The server has no ffmpeg to convert it.' : 'The file may be damaged, or the browser doesn’t support how it’s packaged.'));
   });
@@ -1126,7 +1146,8 @@ function mountPlayer(it, startT, from) {
     }
   }, 2000));
   const precheck = (t) => {
-    if (!it.live && P.mode !== 'convert' && !browserCanPlayVideo()) {
+    if (!it.live && P.mode !== 'convert' && P.mode !== 'ready' && !browserCanPlayVideo() && it.ready) { P.mode = 'ready'; tried.add('direct'); return; }
+    if (!it.live && P.mode !== 'convert' && P.mode !== 'ready' && !browserCanPlayVideo()) {
     if (nativeOK) return playInApp(t);
     tried.add('direct'); tried.add('remux');
     if (conv().full) { P.mode = 'convert'; setTimeout(() => toast('This browser can’t play this video’s format, so the server is converting it.'), 300); }
@@ -1157,7 +1178,7 @@ function mountPlayer(it, startT, from) {
     const b = e.target.closest('[data-i]'); e.stopPropagation();
     if (!b) { v.play().catch(() => {}); return; }                          // a tap on the curtains also resumes
     if (b.dataset.i === 'seat') v.play().catch(() => {});
-    else if (b.dataset.i === 'replay') { hideInter(); if (P.mode === 'direct') { v.currentTime = Math.max(0, v.currentTime - 30); v.play().catch(() => {}); } else { seekTo(Math.max(0, now() - 30)); } }
+    else if (b.dataset.i === 'replay') { hideInter(); if (P.mode === 'direct' || P.mode === 'ready') { v.currentTime = Math.max(0, v.currentTime - 30); v.play().catch(() => {}); } else { seekTo(Math.max(0, now() - 30)); } }
     else if (b.dataset.i === 'leave') exit();
   });
   v.addEventListener('pause', () => { clearTimeout(interT); interT = setTimeout(showInter, 1600); });
@@ -1178,7 +1199,7 @@ function mountPlayer(it, startT, from) {
     if (P.repeat !== 'off') {
       if (P.repeat === 'once') setRepeat('off');
       toast(P.repeat === 'loop' ? 'Playing again (repeat always)' : 'Playing one more time');
-      if (P.mode === 'direct') { v.currentTime = 0; v.play().catch(() => {}); } else load(0);
+      if (P.mode === 'direct' || P.mode === 'ready') { v.currentTime = 0; v.play().catch(() => {}); } else load(0);
       return;
     }
     if (it.nextEpisode) showUpNext(true);
@@ -1696,6 +1717,8 @@ on(/^\/settings$/, async () => {
       ${sw('allowRemux', s.allowRemux, 'Convert sound when needed', `Copies the picture as-is and only converts the audio (for Dolby/DTS files or other containers). Light on the NAS.${S.server.hasFfmpeg ? '' : ' Needs ffmpeg, which isn’t installed.'}`)}
       ${sw('allowFullConvert', s.allowFullConvert, 'Convert video when needed', S.server.convert?.hw ? `Re-encodes videos a device can\u2019t play (DivX/Xvid AVI, WMV, MPEG-2, some HEVC) while you watch, on the NAS\u2019s ${esc(S.server.convert.engine)}: fast, up to full HD, and the processor stays free.` : 'Re-encodes videos a device can\u2019t play (DivX/Xvid AVI, WMV, MPEG-2, some HEVC) to 720p while you watch, on the NAS\u2019s processor.')}
       <p class="muted" style="margin:6px 0 0;font-size:13px">Video engine: <b style="color:${S.server.convert?.hw ? 'var(--ok)' : 'var(--soft)'}">${S.server.convert?.hw ? esc(S.server.convert.engine) + (S.server.convert.engineFull ? ' (decodes, resizes and encodes)' : ' (encodes)') : 'not available, using the processor'}</b>${!S.server.convert?.hw ? '. On a UGREEN DH4300 Plus, give the container the Rockchip video devices (see the README) to convert many times faster.' : ''}${S.server.convert?.engineNote ? ` <span style="font-size:12px">(${esc(S.server.convert.engineNote)})</span>` : ''}</p>
+      ${S.server.convert?.prepare ? (() => { const r = S.server.convert.prepare; return `${sw('prepareAuto', r.auto, 'Prepare phone-ready copies', 'For films too heavy to convert while you watch (4K, HEVC 10-bit, AVI/DivX…), the NAS makes a 1080p copy in the background, one at a time, pausing while anyone watches. Phones, browsers and the remote link then play the copy smoothly. About 4–5 GB per 2-hour film.')}
+      <p class="muted" style="margin:6px 0 0;font-size:13px">${r.ready} cop${r.ready === 1 ? 'y' : 'ies'} ready · ${r.usedGB} GB of ${r.limitGB} GB${r.working ? ` · now preparing <b style="color:var(--soft)">${esc(r.working.title)}</b> ${r.working.pct}%${r.working.paused ? ' (paused while someone watches)' : ''}` : ''}${r.queued ? ` · ${r.queued} waiting` : ''}. Any title can also be prepared from its page.</p>`; })() : ''}
       <div class="row-h" style="padding-top:14px;border-top:1px solid var(--line)">
         <label class="field">Videos converting at once<select id="maxConverting" class="input">${[0, 1, 2, 3, 4].map((n) => `<option value="${n}" ${+s.maxConverting === n ? 'selected' : ''}>${n === 0 ? 'None' : n}</option>`).join('')}</select></label>
         <label class="field">Check for new files<select id="scanMinutes" class="input">${[[0, 'Only when I press Scan'], [15, 'Every 15 minutes'], [30, 'Every 30 minutes'], [60, 'Every hour'], [360, 'Every 6 hours'], [1440, 'Once a day']].map(([n, t]) => `<option value="${n}" ${+s.scanMinutes === n ? 'selected' : ''}>${t}</option>`).join('')}</select></label>

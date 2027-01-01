@@ -12,6 +12,7 @@ const { Library, id: hid, THUMB_VF } = require('./library');
 const { Catalog, maturity } = require('./catalog');
 const { Online } = require('./online');
 const { Identify, personName, socialKind } = require('./identify');
+const { Prepare } = require('./prepare');
 const SEC = require('./security');
 const { Devices } = require('./devices');
 const { Translator } = require('./translate');
@@ -36,11 +37,15 @@ const lib = new Library(store, parseLibs(), log);
 const cat = new Catalog(lib, store);
 const online = new Online(store, lib, log);
 const ident = new Identify(store, lib, online, log);
+
 cat.photoOf = (name) => ident.photoOf(name);
 const devices = new Devices(store, () => store.get('settings').secret);
 let certFp = '';   // fingerprint of the secure address's certificate, so the app can recognise this server at home
 const APP_URL = 'https://github.com/unknownleaves/lumenflix/releases/latest/download/Lumenflix.apk';
 const active = { direct: new Set(), convert: new Map() };
+const prepare = new Prepare(store, lib, log, active);
+cat.readyOf = (it) => prepare.ready(it);
+cat.prepareOf = (it) => prepare.status(it);
 const translator = new Translator(store, lib, log, () => active.convert.size > 0 || active.direct.size > 0);   // waits while anyone is watching
 cat.autoSub = (it) => translator.subFor(it);
 
@@ -293,6 +298,7 @@ async function liveChannels() {
 // ---------------- requests fulfilled by new files ----------------
 const norm = (s) => String(s || '').toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]+/g, ' ').replace(/\b(the|a|an)\b/g, '').trim();
 lib.onScan = () => {
+  prepare.afterScan();
   ident.afterScan();     // first: put back real titles found earlier, so posters are looked up under them
   online.afterScan();
   translator.afterScan();
@@ -319,7 +325,8 @@ route('GET', '/api/state', (req, res, { profile }) => json(res, {
   house: !!PASSWORD,
   remoteAddress: profile?.admin ? store.get('settings').remoteAddress || '' : undefined,
   security: { password: !!PASSWORD, remote: SEC.isRemote(req), adminsWithoutPin: store.get('profiles').filter((p) => p.admin && !p.pin).map((p) => p.name), profilesWithoutPin: store.get('profiles').filter((p) => !p.pin && !p.kids).length },
-  convert: { remux: !!store.get('settings').allowRemux && lib.hasFfmpeg, full: !!store.get('settings').allowFullConvert && lib.hasFfmpeg, hw: !!lib.hw, engine: lib.hw?.name || 'processor', engineFull: !!lib.hw?.dec || lib.hw?.type === 'vaapi', engineNote: profile?.admin && !lib.hw ? (lib.hwNotes || []).slice(-1)[0] || '' : '' }
+  convert: { remux: !!store.get('settings').allowRemux && lib.hasFfmpeg, full: !!store.get('settings').allowFullConvert && lib.hasFfmpeg, hw: !!lib.hw, engine: lib.hw?.name || 'processor', engineFull: !!lib.hw?.dec || lib.hw?.type === 'vaapi', engineNote: profile?.admin && !lib.hw ? (lib.hwNotes || []).slice(-1)[0] || '' : '',
+    prepare: profile?.admin ? { auto: !!store.get('settings').prepareAuto, limitGB: store.get('settings').prepareMaxGB || 500, usedGB: +(prepare.usedBytes() / 1e9).toFixed(1), queued: prepare.q.length, working: prepare.job ? { title: lib.get(prepare.job.id)?.title || '', pct: prepare.job.pct, paused: prepare.paused } : null, ready: Object.values(store.get('ready')).filter((r) => r.state === 'ready').length } : null }
 }), { open: true });
 
 route('POST', '/api/profiles', async (req, res, { profile }) => {
@@ -623,10 +630,11 @@ route('PUT', '/api/settings', async (req, res, { profile }) => {
   if ('remoteAddress' in b) { const v = String(b.remoteAddress || '').trim().replace(/\/+$/, ''); if (v && !/^https:\/\/[a-z0-9.-]+(:\d+)?$/i.test(v)) return fail(res, 400, 'Use an https address, e.g. https://app-8787-yourname.us14.ugdocker.link'); s.remoteAddress = v; }
   // Keys are kept only in the server's settings file and are never sent back in full.
   for (const k of ['tmdbKey', 'osKey', 'tpdbKey']) if (k in b && !String(b[k]).startsWith('••••')) { const v = String(b[k] || '').trim(); if (/[^\x21-\x7e]/.test(v)) return fail(res, 400, 'That key has characters a key never has'); s[k] = v.slice(0, 400); }
-  for (const k of ['adultLookup', 'ocrTitles', 'folderCast']) if (k in b) s[k] = !!b[k];
+  for (const k of ['adultLookup', 'ocrTitles', 'folderCast', 'prepareAuto']) if (k in b) s[k] = !!b[k];
+  if ('prepareMaxGB' in b) s.prepareMaxGB = Math.max(10, Math.min(100000, Math.round(+b.prepareMaxGB) || 500));
   store.save('settings');
   if ('onlineMeta' in b || 'tmdbKey' in b) online.afterScan();
-  if (['osKey', 'tpdbKey', 'adultLookup', 'ocrTitles', 'folderCast'].some((k) => k in b)) lib.scan();
+  if (['osKey', 'tpdbKey', 'adultLookup', 'ocrTitles', 'folderCast', 'prepareAuto'].some((k) => k in b)) lib.scan();
   json(res, pubSettings());
 });
 // ---- foreign-language subtitles made on the NAS (admins) ----
@@ -798,6 +806,19 @@ route('GET', '/img/:id/:kind', async (req, res, { profile, params }) => {
   if ((!p || !fs.existsSync(p)) && params.kind === 'thumb' && it.file) p = lib.thumbPath(it);
   if (!p || !fs.existsSync(p)) return fail(res, 404, 'No image');
   serveFile(req, res, p, null, { cache: 'private, max-age=86400' });
+});
+// The phone-ready copy (see prepare.js): an ordinary seekable MP4, so it plays like any file, also in small pieces over the remote link.
+route('GET', '/stream/:id/ready', (req, res, { profile, params }) => {
+  const it = lib.get(params.id); if (!it?.file || !canPlay(profile, it) || !prepare.ready(it)) return fail(res, 404, 'Not found');
+  serveFile(req, res, prepare.out(it), 'video/mp4', { track: true });
+});
+route('POST', '/api/prepare/:id', async (req, res, { profile, params }) => {
+  if (!isAdmin(profile)) return fail(res, 403, 'Admins only');
+  const it = lib.get(params.id); if (!it?.file) return fail(res, 404, 'Not found');
+  const b = await body(req);
+  if (b.action === 'remove') prepare.remove(it);
+  else { if (!lib.hasFfmpeg) return fail(res, 400, 'ffmpeg is missing'); store.get('ready')[prepare.key(it)] = { state: 'asked', at: Date.now() }; prepare.enqueue(it.id, true); }
+  json(res, prepare.status(it));
 });
 route('GET', '/stream/:id', (req, res, { profile, params, q }) => {
   const it = lib.get(params.id); if (!it?.file || !canPlay(profile, it)) return fail(res, 404, 'Not found');

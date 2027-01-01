@@ -37,7 +37,8 @@ class Store {
       translations: this.load('translations.json', {}), // English subtitles made on the NAS for foreign-language parts: fileKey -> status
       idents: this.load('idents.json', {}),       // real titles found for misnamed files: fileKey|mtime -> result
       people: this.load('people.json', {}),       // published profile photos/pages by name (private sections, opt-in)
-      socials: this.load('socials.json', {})      // a model's profile on her folder: pages you added, note, photo
+      socials: this.load('socials.json', {}),     // a model's profile on her folder: pages you added, note, photo
+      ready: this.load('ready.json', {})          // phone-ready copies made in the background: fileKey|mtime -> state
     };
     this.save('settings');
   }

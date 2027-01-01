@@ -187,6 +187,8 @@ Lumenflix converts as little as possible:
 
 Settings then shows *Video engine: Rockchip video engine*. Without it, Lumenflix converts on the processor with its fastest settings (720p), so give the container several cores (`cpus: 6.0`).
 
+**Phone-ready copies (best for 4K and HEVC 10-bit films).** Converting a 4K film *while you watch* is the heaviest job a NAS can do, and over the remote link a 4K original is often too much data anyway. Turn on Settings › Playback › *Prepare phone-ready copies*, or press **Prepare for phones** on a title's page (admins). The NAS then makes a 1080p H.264 copy in the background, at the lowest priority, one film at a time, pausing whenever anyone watches a live conversion. After that, phones, browsers that can't play the original, and the remote link play the copy like any ordinary video: smooth, seekable, about 5 Mbit/s. A copy takes about 4–5 GB per 2-hour film and lives in the data folder. It's removed when its original changes, and automatic copies stop at the space limit (500 GB unless set).
+
 **Clearer sound.** When surround sound has to become stereo, the dialogue channel is kept at full level, so voices aren't buried under music and effects.
 
 ## Finding the real title, cast and IMDb rating

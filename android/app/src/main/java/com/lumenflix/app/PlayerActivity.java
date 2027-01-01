@@ -52,7 +52,8 @@ public class PlayerActivity extends Activity {
     private ExoPlayer exo;
     private PlayerView view;
     private String base, id, token, pin;
-    static final String X_UA = "agent", X_REMUX = "remux";
+    static final String X_UA = "agent", X_REMUX = "remux", X_READY = "ready";
+    private boolean ready;   // play the phone-ready copy the NAS made in the background
     private String agent;
     private boolean canConvert, canRemux;
     private int embeddedSubtitle = -1;
@@ -75,6 +76,7 @@ public class PlayerActivity extends Activity {
         agent = getIntent().getStringExtra(X_UA);
         canRemux = getIntent().getBooleanExtra(X_REMUX, true);
         canConvert = getIntent().getBooleanExtra(X_CONVERT, false);
+        ready = getIntent().getBooleanExtra(X_READY, false);
         sub = getIntent().getStringExtra(X_SUB);
         if (sub != null && sub.matches("e[0-9]{1,3}")) embeddedSubtitle = Integer.parseInt(sub.substring(1));
         knownDur = getIntent().getDoubleExtra(X_DUR, 0);
@@ -410,7 +412,7 @@ public class PlayerActivity extends Activity {
         received.set(0);
         receivedMedia = false;
         String url;
-        if (mode == 0) { url = base + "/stream/" + id; offsetMs = 0; }
+        if (mode == 0) { url = base + "/stream/" + id + (ready ? "/ready" : ""); offsetMs = 0; }
         else {
             offsetMs = atMs;
             url = base + "/stream/" + id + "/convert?t=" + (atMs / 1000.0) + "&a=0";

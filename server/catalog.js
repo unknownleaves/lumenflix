@@ -71,6 +71,8 @@ class Catalog {
     }
     if (item.type === 'video') o.album = item.album;
     if (item.type === 'show') { o.seasonCount = item.seasons.length; o.episodeCount = item.episodeIds.length; }
+    const rd = item.file && this.readyOf?.(item); if (rd) o.ready = { w: rd.w, size: rd.size };   // a phone-ready copy exists
+    if (full && profile?.admin && item.file) o.prepare = this.prepareOf?.(item);
     if (!item.private && /^tt\d{5,10}$/.test(item.imdb || '')) { o.imdb = item.imdb; o.imdbRating = item.imdbRating || ''; }
     if (item.private && item.type === 'episode' && item.ident) o.sub = [item.studio, (item.cast || []).map((c) => c.name).slice(0, 3).join(', ')].filter(Boolean).join(' · ');
     if (item.private) { o.private = true; o.poster = null; o.backdrop = null; o.tag = ''; if (this.lib.hasFfmpeg) o.thumb = `/img/${item.id}/thumb`; if (item.type === 'episode') { o.folderId = item.folderId; o.folderPath = item.folderPath || ''; } }
