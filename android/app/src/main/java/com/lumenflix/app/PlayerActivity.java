@@ -99,46 +99,111 @@ public class PlayerActivity extends Activity {
         params.topMargin = params.rightMargin = (int) (16 * getResources().getDisplayMetrics().density);
         view.addView(cast, params);
         view.setControllerVisibilityListener((PlayerView.ControllerVisibilityListener) cast::setVisibility);
-        cast.setOnClickListener(v -> {
-            android.widget.EditText input = new android.widget.EditText(this);
-            input.setHint("6-digit TV code");
-            input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
-            input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(6)});
-            android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
-                    .setTitle("Cast to TV")
-                    .setMessage("Open " + base + "/cast in Silk or your TV browser using the same profile. Use the TV remote after connecting.")
-                    .setView(input).setNegativeButton("Cancel", null).setPositiveButton("Send", null).show();
-            dialog.getButton(-1).setOnClickListener(button -> {
-                String code = input.getText().toString();
-                if (!code.matches("[0-9]{6}")) { input.setError("Enter six digits"); return; }
-                button.setEnabled(false);
-                dialog.setCancelable(false);
-                dialog.getButton(-2).setEnabled(false);
-                double seconds = position() / 1000.0;
+        cast.setOnClickListener(v -> chooseScreen());
+    }
+
+    private org.json.JSONArray screens() throws Exception {
+        String url = base + "/api/cast/devices";
+        HttpURLConnection c = Net.open(url, token, pin, 5000, new String[1]);
+        try {
+            String ck = android.webkit.CookieManager.getInstance().getCookie(url);
+            if (ck != null) c.setRequestProperty("Cookie", ck);
+            try (java.io.BufferedReader reader = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(c.getInputStream(), StandardCharsets.UTF_8))) {
+                StringBuilder response = new StringBuilder();
+                String line;
+                while ((line = reader.readLine()) != null) response.append(line);
+                return new JSONObject(response.toString()).getJSONArray("devices");
+            }
+        } finally { c.disconnect(); }
+    }
+
+    private void chooseScreen() {
+        android.widget.ArrayAdapter<String> rows = new android.widget.ArrayAdapter<>(this,
+                android.R.layout.simple_list_item_1);
+        java.util.List<JSONObject> devices = new java.util.ArrayList<>();
+        android.app.AlertDialog picker = new android.app.AlertDialog.Builder(this)
+                .setTitle("Finding screens…")
+                .setAdapter(rows, (d, index) -> connectScreen(devices.get(index)))
+                .setNeutralButton("Screen mirroring", (d, which) -> MainActivity.openCastSettings(this))
+                .setNegativeButton("Cancel", null).show();
+        Runnable refresh = new Runnable() {
+            @Override public void run() {
+                if (!picker.isShowing() || exo == null) return;
                 bg.execute(() -> {
-                    boolean sent = false;
-                    try {
-                        String data = new JSONObject().put("code", code).put("id", id).put("t", seconds).toString();
-                        sent = postJson(base + "/api/cast/send", data) == 200;
-                    } catch (Exception ignored) {}
-                    final boolean ok = sent;
+                    org.json.JSONArray result;
+                    try { result = screens(); } catch (Exception e) { result = null; }
+                    final org.json.JSONArray list = result;
                     ui.post(() -> {
-                        if (exo == null || isFinishing()) return;
-                        if (ok) {
-                            dialog.dismiss();
-                            Toast.makeText(this, "Sent to TV. Press Play there if needed.", Toast.LENGTH_LONG).show();
-                            exo.pause();
-                            finish();
-                        } else {
-                            dialog.setCancelable(true);
-                            dialog.getButton(-2).setEnabled(true);
-                            button.setEnabled(true);
-                            input.setError("Check the TV code, connection and profile");
+                        if (!picker.isShowing() || exo == null) return;
+                        devices.clear();
+                        rows.clear();
+                        if (list != null) for (int i = 0; i < list.length(); i++) {
+                            JSONObject tv = list.optJSONObject(i);
+                            if (tv == null) continue;
+                            devices.add(tv);
+                            rows.add(tv.optString("name") + (tv.optBoolean("locked", true) ? " · Code required" : " · Connect"));
                         }
+                        picker.setTitle(list == null ? "Can’t reach screens. Check your server update."
+                                : devices.isEmpty() ? "Open " + base + "/cast on the TV with this profile" : "Cast to TV");
+                        ui.postDelayed(this, 2500);
                     });
+                });
+            }
+        };
+        refresh.run();
+        picker.setOnDismissListener(d -> ui.removeCallbacks(refresh));
+    }
+
+    private void connectScreen(JSONObject tv) {
+        boolean locked = tv.optBoolean("locked", true);
+        android.widget.EditText input = new android.widget.EditText(this);
+        input.setHint("6-digit TV code");
+        input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(6)});
+        android.app.AlertDialog.Builder builder = new android.app.AlertDialog.Builder(this)
+                .setTitle(tv.optString("name")).setNegativeButton("Back", (d, which) -> chooseScreen())
+                .setPositiveButton("Connect", null);
+        if (locked) builder.setView(input);
+        android.app.AlertDialog dialog = builder.show();
+        dialog.getButton(-1).setOnClickListener(button -> {
+            String code = input.getText().toString();
+            if (locked && !code.matches("[0-9]{6}")) { input.setError("Enter six digits"); return; }
+            button.setEnabled(false);
+            dialog.setTitle("Connecting…");
+            dialog.setCancelable(false);
+            dialog.getButton(-2).setEnabled(false);
+            double seconds = position() / 1000.0;
+            bg.execute(() -> {
+                int response = 0;
+                try {
+                    String data = new JSONObject().put("target", tv.getString("target"))
+                            .put("code", code).put("id", id).put("t", seconds).toString();
+                    response = postJson(base + "/api/cast/send", data);
+                } catch (Exception ignored) {}
+                final int status = response;
+                ui.post(() -> {
+                    if (exo == null || isFinishing()) return;
+                    if (status == 200) {
+                        dialog.dismiss();
+                        Toast.makeText(this, "Sent to TV. Press Play there if needed.", Toast.LENGTH_LONG).show();
+                        exo.pause();
+                        finish();
+                    } else if (locked && status == 403) {
+                        dialog.setTitle(tv.optString("name"));
+                        dialog.setCancelable(true);
+                        dialog.getButton(-2).setEnabled(true);
+                        button.setEnabled(true);
+                        input.setError("Check the TV code");
+                    } else {
+                        dialog.dismiss();
+                        Toast.makeText(this, "Couldn’t connect. Check the TV and try again.", Toast.LENGTH_LONG).show();
+                        chooseScreen();
+                    }
                 });
             });
         });
+        if (!locked) dialog.getButton(-1).performClick();
     }
 
     private int postJson(String url, String json) throws Exception {

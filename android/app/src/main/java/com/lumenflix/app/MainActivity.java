@@ -714,7 +714,7 @@ public class MainActivity extends Activity {
         s.setBuiltInZoomControls(false);
         s.setDisplayZoomControls(false);
         s.setSafeBrowsingEnabled(true);
-        s.setUserAgentString(s.getUserAgentString() + " LumenflixApp/" + BuildConfig.VERSION_NAME);
+        s.setUserAgentString(s.getUserAgentString() + " LumenCastSettings LumenflixApp/" + BuildConfig.VERSION_NAME);
         appUA = s.getUserAgentString();
         CookieManager.getInstance().setAcceptThirdPartyCookies(w, false);
         // After the app is updated, drop saved page files so the newest Lumenflix screens (like photo zoom) load.
@@ -727,6 +727,10 @@ public class MainActivity extends Activity {
                 if ("lumenflix".equals(u.getScheme())) { confirmLink(u); return true; }
                 if (relayHost != null) { boolean block = !"https".equals(u.getScheme()); relayEvent((req.isRedirect() ? "redirect " : "go ") + brief(u) + (block ? " (blocked: not https)" : "")); return block; }   // relay sign-in pages: secure pages only
                 if (sameServer(u)) {
+                    if ("/app/cast-settings".equals(u.getPath())) {
+                        if (req.isForMainFrame() && req.hasGesture()) openCastSettings(MainActivity.this);
+                        return true;
+                    }
                     if ("/app/signout".equals(u.getPath())) { signOut(); return true; }
                     if ("/app/update".equals(u.getPath())) { updater.check(true); return true; }
                     if ("/app/social".equals(u.getPath())) {
@@ -829,6 +833,15 @@ public class MainActivity extends Activity {
         if (base.isEmpty()) return false;
         Uri b = Uri.parse(base);
         return b.getScheme().equals(u.getScheme()) && b.getHost() != null && b.getHost().equalsIgnoreCase(u.getHost()) && b.getPort() == u.getPort();
+    }
+
+    static void openCastSettings(Activity activity) {
+        try {
+            activity.startActivity(new Intent(android.provider.Settings.ACTION_CAST_SETTINGS));
+        } catch (android.content.ActivityNotFoundException | SecurityException e) {
+            android.widget.Toast.makeText(activity, "Use Cast or Smart View in Quick Settings",
+                    android.widget.Toast.LENGTH_LONG).show();
+        }
     }
 
     /** Lumenflix asked for the built-in player (the browser engine can't play this file). */

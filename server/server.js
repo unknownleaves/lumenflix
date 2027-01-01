@@ -970,48 +970,77 @@ async function houseLogin(req, res) {
 route('POST', '/api/logout', (req, res) => send(res, 200, '{"ok":true}', 'application/json', { 'Set-Cookie': [`lf_auth=; ${SEC.cookieFlags(req).replace('Max-Age=31536000', 'Max-Age=0')}`, `lf_profile=; ${SEC.cookieFlags(req).replace('Max-Age=31536000', 'Max-Age=0')}`] }), { open: true });
 
 // ---------------- server ----------------
-// A short-lived code lets a sender on the same profile hand off one library item.
-// The TV keeps its own credentials and uses the usual authenticated playback routes.
+// Public target IDs are independent of both the PIN and the TV's polling secret.
 const screens = new Map();
+const available = (tv, profile) => tv.profile === profile.id && !tv.pending &&
+  tv.expires > Date.now() && Date.now() - tv.seen < 7000;
 setInterval(() => {
-  for (const [code, screen] of screens) if (screen.expires <= Date.now()) screens.delete(code);
+  for (const [code, tv] of screens) if (tv.expires <= Date.now() || Date.now() - tv.seen > 30000) screens.delete(code);
 }, 15000).unref();
 
+route('GET', '/api/cast/devices', (req, res, { profile }) => {
+  res.setHeader('Cache-Control', 'no-store');
+  json(res, { devices: [...screens.values()].filter(tv => available(tv, profile))
+    .map(({ target, name, locked }) => ({ target, name, locked })) });
+});
+
 route('POST', '/api/cast/screen', async (req, res, { profile }) => {
-  const { code, key } = await body(req);
+  const { code, key, name, locked, ack, leave } = await body(req);
   if (!code) {
     if (screens.size >= 128) return fail(res, 429, 'Too many screens. Try again later.');
     let number;
     do { number = String(crypto.randomInt(100000, 1000000)); } while (screens.has(number));
     const secret = crypto.randomBytes(24).toString('hex');
-    screens.set(number, { key: secret, profile: profile.id, expires: Date.now() + 300000 });
-    return json(res, { code: number, key: secret });
+    const target = crypto.randomBytes(16).toString('hex');
+    const label = typeof name === 'string' && name.trim().slice(0, 40);
+    screens.set(number, { code: number, key: secret, target, name: label || 'TV browser', locked: locked !== false,
+      confirm: !!label, profile: profile.id, seen: Date.now(), expires: Date.now() + 300000 });
+    return json(res, { code: number, key: secret, target });
   }
   const tv = screens.get(code);
   if (!tv || tv.profile !== profile.id || tv.key !== key || tv.expires <= Date.now())
-    return fail(res, 410, 'Code expired. Reopen Cast on the TV.');
+    return fail(res, 410, 'Screen expired. Reopen Cast on the TV.');
+  if (leave) {
+    screens.delete(code);
+    tv.pending?.finish(false);
+    return json(res, {});
+  }
+  tv.seen = Date.now();
+  if (ack && ack !== tv.pending?.ticket) return fail(res, 409, 'Request expired. Try casting again.');
   if (!tv.pending) return json(res, {});
+  const { id, t, ticket, finish } = tv.pending;
+  // Retry delivery until the receiver confirms it could load this library item.
+  if (tv.confirm && !ack) return json(res, { id, t, ticket });
   screens.delete(code);
-  const { id, t, accepted } = tv.pending;
+  finish(true);
   json(res, { id, t });
-  accepted();
 });
 
 route('POST', '/api/cast/send', async (req, res, { profile }) => {
-  const { code, id, t } = await body(req);
-  const tv = screens.get(code);
-  if (!tv || tv.profile !== profile.id || tv.expires <= Date.now() || tv.pending)
-    return fail(res, 409, 'Check the TV code and use the same profile.');
+  const { target, code, id, t } = await body(req);
+  // Older APKs address the receiver by PIN alone.
+  const tv = target ? [...screens.values()].find(s => s.target === target) : screens.get(code);
+  if (!tv || !available(tv, profile)) return fail(res, 409, 'Screen unavailable. Refresh the list.');
+  if (tv.locked && screens.get(code) !== tv) {
+    tv.misses = (tv.misses || 0) + 1;
+    if (tv.misses >= 5) screens.delete(tv.code);
+    return fail(res, 403, 'Check the code shown on the TV.');
+  }
   const it = typeof id === 'string' && lib.get(id);
   if (!it?.file || !canPlay(profile, it)) return fail(res, 404, 'Video unavailable');
   if (!Number.isFinite(t) || t < 0 || t > 2147483647) return fail(res, 400, 'Invalid position');
-  // Only pause the sender once a waiting screen has collected the request.
-  const timer = setTimeout(() => {
-    delete tv.pending;
-    fail(res, 408, 'TV did not respond. Reopen Cast on the TV.');
-  }, 5000);
-  tv.pending = { id, t, accepted() { clearTimeout(timer); json(res, { ok: true }); } };
-  res.once('close', () => { clearTimeout(timer); delete tv.pending; });
+  const timer = setTimeout(() => finish(false), 6000);
+  function clear() {
+    clearTimeout(timer);
+    if (tv.pending?.finish === finish) delete tv.pending;
+  }
+  function finish(ok) {
+    clear();
+    if (ok) json(res, { ok: true });
+    else fail(res, 408, 'TV did not respond. Reopen Cast on the TV.');
+  }
+  tv.pending = { id, t, ticket: crypto.randomUUID(), finish };
+  res.once('close', clear);
 });
 
 const server = http.createServer(async (req, res) => {

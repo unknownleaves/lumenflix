@@ -51,4 +51,33 @@ require('node:test')('TV handoff is profile-bound and single-use', async (test) 
   assert.equal((await response).status, 200);
   assert.equal((await send()).status, 409);
   assert.equal((await screen(tv)).status, 410);
+
+  const list = async cookie => (await (await fetch(base + 'cast/devices', { headers: { cookie } })).json()).devices;
+  for (const locked of [true, false]) {
+    const name = 'Living room';
+    const receiver = await (await screen({ name, locked })).json();
+    const target = receiver.target;
+    assert.deepEqual(await list(home), [{ name, target, locked }]);
+    assert.deepEqual(await list(guest), []);
+    const cast = code => post('cast/send', { ...video, target, code }, home);
+    if (locked) {
+      assert.equal((await cast()).status, 403);
+      assert.equal((await cast('000000')).status, 403);
+    }
+    const request = cast(locked ? receiver.code : undefined);
+    let delivery;
+    for (let i = 0; i < 20; i++) {
+      await delay(100);
+      delivery = await (await screen(receiver)).json();
+      if (delivery.ticket) break;
+    }
+    assert.ok(delivery.ticket);
+    assert.deepEqual(await list(home), []);
+    assert.equal((await cast(receiver.code)).status, 409);
+    assert.deepEqual(await (await screen(receiver)).json(), delivery);
+    assert.equal((await screen({ ...receiver, ack: 'invalid' })).status, 409);
+    assert.deepEqual(await (await screen({ ...receiver, ack: delivery.ticket })).json(), video);
+    assert.equal((await request).status, 200);
+    assert.deepEqual(await list(home), []);
+  }
 });

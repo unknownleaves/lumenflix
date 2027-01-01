@@ -12,11 +12,14 @@ document.documentElement.classList.toggle('lite', S.lite);
 async function api(url, opts = {}) {
   const o = { method: opts.method || 'GET', headers: { 'X-Lumenflix': '1' }, credentials: 'same-origin' };
   if (opts.body !== undefined) { o.body = JSON.stringify(opts.body); o.headers['Content-Type'] = 'application/json'; }
-  const r = await fetch(url, o);
+  const controller = url.startsWith('/api/cast/') && window.AbortController ? new AbortController() : null;
+  if (controller) o.signal = controller.signal;
+  const timeout = controller && setTimeout(() => controller.abort(), 10000);
+  const r = await fetch(url, o).finally(() => clearTimeout(timeout));
   let data = null; try { data = await r.json(); } catch {}
   if (r.status === 401 && data?.signin) { location.href = '/login'; throw new Error('Sign in first'); }
   if (r.status === 401 && !url.includes('/api/select')) { go('/profiles'); throw new Error('Pick a profile'); }
-  if (!r.ok) throw new Error(data?.error || `Request failed (${r.status})`);
+  if (!r.ok) throw Object.assign(new Error(data?.error || `Request failed (${r.status})`), { status: r.status });
   return data;
 }
 const post = (url, body = {}) => api(url, { method: 'POST', body });
@@ -745,31 +748,72 @@ on(/^\/folder\/(\w+)$/, async (m) => {
 });
 
 on(/^\/cast$/, async () => {
+  const ua = navigator.userAgent;
+  const model = /Silk|AFT/i.test(ua) ? 'Fire TV' : /Tizen|SMART-TV/i.test(ua) ? 'Samsung TV'
+    : /Web0S|WebOS/i.test(ua) ? 'LG TV' : /Android TV/i.test(ua) ? 'Android TV' : 'Browser';
+  const name = store.get('screenName', '') || model + ' ' + Math.floor(100 + Math.random() * 900);
+  store.set('screenName', name);
   render(`<section class="wrap stack" style="text-align:center;align-items:center">
     <h1>Cast to this screen</h1>
-    <p>Using <b>${esc(S.me.name)}</b>, open a video on your phone and choose Cast to TV.</p>
-    <strong id="tvcode" style="font-size:clamp(48px,10vw,124px);letter-spacing:.12em">…</strong>
-    <p id="tvstatus" role="status">Keep this page open. The code works once for five minutes.</p>
-    <a class="btn" href="/">Cancel</a></section>`, '', 'Cast');
-  const display = $('#tvcode'), status = $('#tvstatus');
-  let timer, active = true;
-  cleanups.push(() => { active = false; clearTimeout(timer); });
-  async function waitForVideo(screen) {
+    <p>In the ${esc(S.me.name)} profile, choose <b id="tvname"></b> from Cast to TV.</p>
+    <strong id="tvcode" style="font-size:clamp(36px,8vw,96px);letter-spacing:.08em">…</strong>
+    <p id="tvstatus" role="status">Connecting…</p>
+    <div class="row-h"><button class="btn" id="locktv">Allow without a code</button>
+    <button class="btn" id="renametv">Rename</button><a class="btn" href="/">Cancel</a></div>
+    </section>`, '', 'Cast');
+  const display = $('#tvcode'), status = $('#tvstatus'), lock = $('#locktv');
+  let timer, screen, active = true, locked = true, generation = 0;
+  function leave() {
+    generation++;
+    clearTimeout(timer);
+    if (screen) post('/api/cast/screen', { ...screen, leave: true }).catch(() => {});
+    screen = null;
+  }
+  cleanups.push(() => { active = false; leave(); });
+  function register() {
+    leave();
+    $('#tvname').textContent = store.get('screenName', name);
+    display.textContent = '…';
+    lock.textContent = locked ? 'Allow without a code' : 'Require code';
+    waitForVideo(generation);
+  }
+  lock.onclick = () => { locked = !locked; register(); };
+  $('#renametv').onclick = () => {
+    const label = window.prompt('Screen name', $('#tvname').textContent)?.trim();
+    if (label) { store.set('screenName', label.slice(0, 40)); register(); }
+  };
+  async function waitForVideo(version) {
     try {
-      const result = await post('/api/cast/screen', screen);
-      if (!active) return;
-      if (result.id) return go('/watch/' + encodeURIComponent(result.id) + '?from=chosen&t=' + result.t, true);
-      if (!screen) display.textContent = result.code;
-      timer = setTimeout(() => waitForVideo(screen || result), 1500);
+      const result = await post('/api/cast/screen', screen || { name: $('#tvname').textContent, locked });
+      if (!active || generation !== version) return;
+      if (result.id) {
+        const item = await api('/api/item/' + encodeURIComponent(result.id));
+        if (!active || generation !== version) return;
+        if (result.ticket) await post('/api/cast/screen', { ...screen, ack: result.ticket });
+        if (!active || generation !== version) return;
+        screen = null;
+        history.replaceState({}, '', '/watch/' + encodeURIComponent(result.id) + '?from=chosen&t=' + result.t);
+        cleanup();
+        return mountPlayer(item, result.t, 'chosen');
+      }
+      if (!screen) screen = result;
+      display.textContent = locked ? screen.code : 'No code needed';
+      status.textContent = 'Ready for one video for five minutes. Keep this page open.';
+      timer = setTimeout(() => waitForVideo(version), 1250);
     } catch (e) {
+      if (!active || generation !== version) return;
       display.textContent = '—';
-      status.textContent = e.message;
-      const retry = document.createElement('a');
-      retry.href = '/cast'; retry.className = 'btn primary'; retry.textContent = 'Get new code';
-      status.after(retry); retry.focus();
+      if (e.status === 410) {
+        locked = true;
+        status.textContent = 'Session ended. Renewing with a code…';
+        timer = setTimeout(register, 1500);
+      } else {
+        status.textContent = 'Connection interrupted. Retrying…';
+        timer = setTimeout(() => waitForVideo(version), 2000);
+      }
     }
   }
-  waitForVideo();
+  register();
 });
 
 // ---------- player ----------
@@ -784,6 +828,7 @@ function mountPlayer(it, startT, from) {
   const now = () => P.offset + (v.currentTime || 0);
   const title = it.type === 'episode' ? it.showTitle : it.title;
   const sub = it.private ? it.title : it.type === 'episode' ? `${epCode(it)} · ${it.title}` : it.live ? 'Live TV' : [it.year, it.type === 'video' ? it.album : ''].filter(Boolean).join(' · ');
+  const mirror = navigator.userAgent.includes('LumenCastSettings');
   const nativeCast = 'remote' in HTMLMediaElement.prototype || 'webkitShowPlaybackTargetPicker' in HTMLMediaElement.prototype;
   app.innerHTML = `<div class="player" id="pl" tabindex="-1">
     <video id="v" playsinline preload="auto" crossorigin="use-credentials"></video>
@@ -808,7 +853,7 @@ function mountPlayer(it, startT, from) {
           ${it.type === 'episode' ? `<button class="pib" id="peps" aria-label="${it.private ? 'All videos in this folder' : 'Episodes'}">${I.eps(26)}</button>` : ''}
           ${it.live ? '' : `<button class="pib" id="pcc" aria-label="Audio and subtitles">${I.cc(26)}</button>`}
           ${it.nextEpisode ? `<button class="pib" id="pnext" aria-label="${it.private ? 'Next video' : 'Next episode'}">${I.next(26)}</button>` : ''}
-          ${!it.live || nativeCast ? `<button class="pib" id="pcast" aria-label="Cast to TV">${I.cast(24)}</button>` : ''}
+          ${!it.live || nativeCast || mirror ? `<button class="pib" id="pcast" aria-label="Cast to TV">${I.cast(24)}</button>` : ''}
           ${document.pictureInPictureEnabled ? `<button class="pib hide-phone" id="ppip" aria-label="Picture in picture">${I.pip(24)}</button>` : ''}
           ${it.live ? '' : `<button class="pib" id="pmore" aria-label="More options">${I.more(24)}</button>`}
           <button class="ppill" id="pxr" hidden>${I.headset(18)}VR headset</button><button class="pib" id="pview" aria-label="Zoom, 3D and VR view">${I.glasses(26)}</button>
@@ -1093,23 +1138,71 @@ function mountPlayer(it, startT, from) {
       if (v.webkitShowPlaybackTargetPicker) v.webkitShowPlaybackTargetPicker();
       else v.remote.prompt().catch(() => toast('No device selected'));
     };
-    if (it.live) return picker();
+    if (it.live) {
+      if (mirror) location.href = '/app/cast-settings';
+      else picker();
+      return;
+    }
     dialog(`<h2>Cast to TV</h2>
-      <p>Open <b>${esc(location.origin)}/cast</b> in Silk or your TV browser. Choose ${esc(S.me.name)} and select Cast to this screen if prompted.</p>
-      <form class="stack"><input aria-label="TV code" placeholder="6-digit TV code" inputmode="numeric" required pattern="[0-9]{6}" maxlength="6">
-      <span role="status">Use the TV remote after connecting.</span>
-      <div class="row-h"><button class="btn primary">Send to TV</button><button type="button" class="btn" data-close>Cancel</button></div></form>
-      ${nativeCast ? '<button class="btn" id="systemcast">Use system picker</button>' : ''}`, (box, close) => {
+      <div class="stack" id="targets"></div>
+      <form hidden><p id="selectedtv"></p><input aria-label="TV code" placeholder="6-digit TV code" inputmode="numeric" required pattern="[0-9]{6}" maxlength="6">
+      <div class="row-h"><button class="btn primary">Connect</button><button type="button" class="btn" id="backtv">Back</button></div></form>
+      <p role="status">Looking for screens…</p>
+      <div class="row-h">${mirror ? '<button class="btn" id="mirror">Screen mirroring</button>' : nativeCast ? '<button class="btn" id="systemcast">Use system picker</button>' : ''}
+      <button class="btn" data-close>Cancel</button></div>`, (box, close) => {
+      const targets = $('#targets', box), form = $('form', box), input = $('input', box);
+      const status = $('[role=status]', box);
+      let selected, last, timer;
+      $('#mirror', box)?.addEventListener('click', () => { close(); location.href = '/app/cast-settings'; });
       $('#systemcast', box)?.addEventListener('click', () => { close(); picker(); });
-      $('form', box).onsubmit = async (e) => {
-        e.preventDefault();
-        const send = $('.primary', box), status = $('[role=status]', box);
-        if (send.disabled) return;
+      async function discover() {
+        if (!box.isConnected || selected) return;
+        try {
+          const { devices } = await api('/api/cast/devices');
+          if (!box.isConnected || selected) return;
+          status.textContent = devices.length ? 'Select a screen to continue on your TV.' :
+            `Open ${location.origin}/cast on your TV using the ${S.me.name} profile.`;
+          const snapshot = JSON.stringify(devices);
+          if (snapshot !== last) {
+            last = snapshot;
+            targets.replaceChildren();
+            for (const tv of devices) {
+              const b = document.createElement('button');
+              b.className = 'btn';
+              b.textContent = tv.name + (tv.locked ? ' · Code required' : ' · Connect');
+              b.onclick = () => {
+                clearTimeout(timer);
+                selected = tv;
+                targets.hidden = true;
+                if (!tv.locked) return send();
+                $('#selectedtv', box).textContent = tv.name;
+                form.hidden = false;
+                status.textContent = 'Enter the code shown on this screen.';
+                input.value = ''; input.focus();
+              };
+              targets.append(b);
+            }
+          }
+        } catch (e) {
+          if (selected) return;
+          last = null; targets.replaceChildren();
+          status.textContent = 'Cannot reach screens. Retrying…';
+        }
+        timer = setTimeout(discover, 2500);
+      }
+      function back() {
+        selected = null; targets.hidden = false; form.hidden = true;
+        timer = setTimeout(discover, 3000);
+      }
+      $('#backtv', box).onclick = back;
+      form.onsubmit = e => { e.preventDefault(); send(); };
+      async function send() {
+        if (!selected || box.hasAttribute('aria-busy')) return;
         box.setAttribute('aria-busy', 'true');
         $$('button', box).forEach(b => { b.disabled = true; });
-        status.textContent = 'Connecting…';
+        status.textContent = 'Connecting to ' + selected.name + '…';
         try {
-          await post('/api/cast/send', { code: $('input', box).value, id: it.id, t: now() });
+          await post('/api/cast/send', { target: selected.target, code: selected.locked ? input.value : undefined, id: it.id, t: now() });
           box.removeAttribute('aria-busy');
           if (!pl.isConnected) return close();
           report(true); sentToTV = true; v.pause(); close();
@@ -1118,9 +1211,13 @@ function mountPlayer(it, startT, from) {
           box.removeAttribute('aria-busy');
           $$('button', box).forEach(b => { b.disabled = false; });
           status.textContent = err.message;
+          if (err.status === 403) input.select();
+          else back();
         }
-      };
+      }
+      discover();
     });
+
   });
 
   $('#pmoment') && ($('#pmoment').onclick = async () => { await post('/api/moments', { id: it.id, t: now() }); toast(`Saved moment at ${fmtT(now())}`); });
