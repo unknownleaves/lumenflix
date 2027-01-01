@@ -142,10 +142,12 @@ public class PlayerActivity extends Activity {
                             JSONObject tv = list.optJSONObject(i);
                             if (tv == null) continue;
                             devices.add(tv);
-                            rows.add(tv.optString("name") + (tv.optBoolean("locked", true) ? " · Code required" : " · Connect"));
+                            String kind = tv.optString("kind");
+                            rows.add(tv.optString("name") + ("system".equals(kind) ? " · Try mirroring"
+                                    : "DLNA".equals(kind) ? " · DLNA" : tv.optBoolean("locked", true) ? " · Code required" : " · Connect"));
                         }
                         picker.setTitle(list == null ? "Can’t reach screens. Check your server update."
-                                : devices.isEmpty() ? "Open " + base + "/cast on the TV with this profile" : "Cast to TV");
+                                : devices.isEmpty() ? "Searching for TVs on home Wi-Fi…" : "Cast to TV");
                         ui.postDelayed(this, 2500);
                     });
                 });
@@ -156,6 +158,10 @@ public class PlayerActivity extends Activity {
     }
 
     private void connectScreen(JSONObject tv) {
+        if ("system".equals(tv.optString("kind"))) {
+            MainActivity.openCastSettings(this);
+            return;
+        }
         boolean locked = tv.optBoolean("locked", true);
         android.widget.EditText input = new android.widget.EditText(this);
         input.setHint("6-digit TV code");
@@ -207,7 +213,7 @@ public class PlayerActivity extends Activity {
     }
 
     private int postJson(String url, String json) throws Exception {
-        HttpURLConnection c = Net.open(url, token, pin, 8000, new String[1]);
+        HttpURLConnection c = Net.open(url, token, pin, 11000, new String[1]);
         try {
             String ck = android.webkit.CookieManager.getInstance().getCookie(url);
             if (ck != null) c.setRequestProperty("Cookie", ck);

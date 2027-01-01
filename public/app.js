@@ -255,7 +255,7 @@ function shell(html, active) {
     <nav class="nav" aria-label="Main">${navItems().map(([h, t]) => `<a href="${h}" class="${active === h ? 'on' : ''}">${esc(t)}</a>`).join('')}</nav>
     <span class="spacer"></span>
     <a class="iconbtn" href="/search" aria-label="Search">${I.search(20)}</a>
-    <a class="iconbtn" href="/cast" aria-label="Cast to this screen" title="Cast to this screen">${I.cast(20)}</a>
+    <button class="iconbtn" data-cast-list aria-label="Cast to TV" title="Cast to TV">${I.cast(20)}</button>
     <a class="iconbtn hide-sm" href="/settings" aria-label="Settings">${I.gear(20)}</a>
     <a class="avatar" href="/profiles" aria-label="Switch profile, now ${esc(me?.name)}" style="background:${esc(me?.color)}">${esc((me?.name || '?')[0])}</a>
   </header>${drawer(active)}<main>${html}</main>
@@ -747,6 +747,103 @@ on(/^\/folder\/(\w+)$/, async (m) => {
   bindFolder(f);
 });
 
+let nextTV = null;
+document.addEventListener('click', e => {
+  if (!e.target.closest('[data-cast-list]')) return;
+  nextTV = null;
+  showScreens(navigator.userAgent.includes('LumenCastSettings'));
+});
+
+function showScreens(mirror, nativeCast, picker, onSend) {
+  dialog(`<h2>Cast to TV</h2>
+    <div class="stack" id="targets"></div>
+    <form hidden><p id="selectedtv"></p><input aria-label="TV code" placeholder="6-digit TV code" inputmode="numeric" required pattern="[0-9]{6}" maxlength="6">
+    <div class="row-h"><button class="btn primary">Connect</button><button type="button" class="btn" id="backtv">Back</button></div></form>
+    <p role="status">Looking for screens…</p>
+    <div class="row-h">${mirror ? '<button class="btn" id="mirror">Screen mirroring</button>' : nativeCast ? '<button class="btn" id="systemcast">Use system picker</button>' : ''}
+    ${!onSend ? '<button class="btn" id="receive">Receive on this screen</button>' : ''}
+    <button class="btn" data-close>Cancel</button></div>`, (box, close) => {
+    const targets = $('#targets', box), form = $('form', box), input = $('input', box);
+    const status = $('[role=status]', box);
+    let selected, last, timer;
+    $('#receive', box)?.addEventListener('click', () => { close(); go('/cast'); });
+    $('#mirror', box)?.addEventListener('click', () => { close(); location.href = '/app/cast-settings'; });
+    $('#systemcast', box)?.addEventListener('click', () => { close(); picker(); });
+    async function discover() {
+      if (!box.isConnected || selected) return;
+      try {
+        const { devices } = await api('/api/cast/devices');
+        if (!box.isConnected || selected) return;
+        status.textContent = devices.length ? (onSend ? 'Select a screen to continue on your TV.' : 'Choose a TV for the next video you play.') :
+          'Searching your home network… Enable DLNA on the TV or use screen mirroring.';
+        const snapshot = JSON.stringify(devices);
+        if (snapshot !== last) {
+          last = snapshot;
+          targets.replaceChildren();
+          for (const tv of devices) {
+            const b = document.createElement('button');
+            b.className = 'btn';
+            b.textContent = tv.name + (tv.kind === 'DLNA' ? ' · DLNA' : tv.kind === 'system' ? ' · Try mirroring' : tv.locked ? ' · Code required' : ' · Connect');
+            b.onclick = () => {
+              if (tv.kind === 'system') {
+                if (mirror) { close(); location.href = '/app/cast-settings'; }
+                else if (nativeCast) { close(); picker(); }
+                else toast('Use screen mirroring on your device or open a DLNA receiver on the TV.');
+                return;
+              }
+              clearTimeout(timer);
+              selected = tv;
+              targets.hidden = true;
+              if (!tv.locked) return send();
+              $('#selectedtv', box).textContent = tv.name;
+              form.hidden = false;
+              status.textContent = 'Enter the code shown on this screen.';
+              input.value = ''; input.focus();
+            };
+            targets.append(b);
+          }
+        }
+      } catch (e) {
+        if (selected) return;
+        last = null; targets.replaceChildren();
+        status.textContent = 'Cannot reach screens. Retrying…';
+      }
+      timer = setTimeout(discover, 2500);
+    }
+    function back() {
+      selected = null; targets.hidden = false; form.hidden = true;
+      timer = setTimeout(discover, 3000);
+    }
+    $('#backtv', box).onclick = back;
+    form.onsubmit = e => { e.preventDefault(); send(); };
+    async function send() {
+      if (!selected || box.hasAttribute('aria-busy')) return;
+      const choice = { target: selected.target, code: selected.locked ? input.value : undefined };
+      if (!onSend) {
+        nextTV = { choice, profile: S.me.id, until: Date.now() + 120000 };
+        close();
+        toast('Play a video within two minutes to cast to ' + selected.name);
+        return;
+      }
+      box.setAttribute('aria-busy', 'true');
+      $$('button', box).forEach(b => { b.disabled = true; });
+      status.textContent = 'Connecting to ' + selected.name + '…';
+      try {
+        await onSend(choice);
+        box.removeAttribute('aria-busy');
+        close();
+      } catch (err) {
+        box.removeAttribute('aria-busy');
+        $$('button', box).forEach(b => { b.disabled = false; });
+        status.textContent = err.message;
+        if (err.status === 403 && selected.locked) input.select();
+        else back();
+      }
+    }
+    discover();
+  });
+}
+
 on(/^\/cast$/, async () => {
   const ua = navigator.userAgent;
   const model = /Silk|AFT/i.test(ua) ? 'Fire TV' : /Tizen|SMART-TV/i.test(ua) ? 'Samsung TV'
@@ -794,6 +891,7 @@ on(/^\/cast$/, async () => {
         screen = null;
         history.replaceState({}, '', '/watch/' + encodeURIComponent(result.id) + '?from=chosen&t=' + result.t);
         cleanup();
+        nextTV = null;
         return mountPlayer(item, result.t, 'chosen');
       }
       if (!screen) screen = result;
@@ -1143,79 +1241,11 @@ function mountPlayer(it, startT, from) {
       else picker();
       return;
     }
-    dialog(`<h2>Cast to TV</h2>
-      <div class="stack" id="targets"></div>
-      <form hidden><p id="selectedtv"></p><input aria-label="TV code" placeholder="6-digit TV code" inputmode="numeric" required pattern="[0-9]{6}" maxlength="6">
-      <div class="row-h"><button class="btn primary">Connect</button><button type="button" class="btn" id="backtv">Back</button></div></form>
-      <p role="status">Looking for screens…</p>
-      <div class="row-h">${mirror ? '<button class="btn" id="mirror">Screen mirroring</button>' : nativeCast ? '<button class="btn" id="systemcast">Use system picker</button>' : ''}
-      <button class="btn" data-close>Cancel</button></div>`, (box, close) => {
-      const targets = $('#targets', box), form = $('form', box), input = $('input', box);
-      const status = $('[role=status]', box);
-      let selected, last, timer;
-      $('#mirror', box)?.addEventListener('click', () => { close(); location.href = '/app/cast-settings'; });
-      $('#systemcast', box)?.addEventListener('click', () => { close(); picker(); });
-      async function discover() {
-        if (!box.isConnected || selected) return;
-        try {
-          const { devices } = await api('/api/cast/devices');
-          if (!box.isConnected || selected) return;
-          status.textContent = devices.length ? 'Select a screen to continue on your TV.' :
-            `Open ${location.origin}/cast on your TV using the ${S.me.name} profile.`;
-          const snapshot = JSON.stringify(devices);
-          if (snapshot !== last) {
-            last = snapshot;
-            targets.replaceChildren();
-            for (const tv of devices) {
-              const b = document.createElement('button');
-              b.className = 'btn';
-              b.textContent = tv.name + (tv.locked ? ' · Code required' : ' · Connect');
-              b.onclick = () => {
-                clearTimeout(timer);
-                selected = tv;
-                targets.hidden = true;
-                if (!tv.locked) return send();
-                $('#selectedtv', box).textContent = tv.name;
-                form.hidden = false;
-                status.textContent = 'Enter the code shown on this screen.';
-                input.value = ''; input.focus();
-              };
-              targets.append(b);
-            }
-          }
-        } catch (e) {
-          if (selected) return;
-          last = null; targets.replaceChildren();
-          status.textContent = 'Cannot reach screens. Retrying…';
-        }
-        timer = setTimeout(discover, 2500);
-      }
-      function back() {
-        selected = null; targets.hidden = false; form.hidden = true;
-        timer = setTimeout(discover, 3000);
-      }
-      $('#backtv', box).onclick = back;
-      form.onsubmit = e => { e.preventDefault(); send(); };
-      async function send() {
-        if (!selected || box.hasAttribute('aria-busy')) return;
-        box.setAttribute('aria-busy', 'true');
-        $$('button', box).forEach(b => { b.disabled = true; });
-        status.textContent = 'Connecting to ' + selected.name + '…';
-        try {
-          await post('/api/cast/send', { target: selected.target, code: selected.locked ? input.value : undefined, id: it.id, t: now() });
-          box.removeAttribute('aria-busy');
-          if (!pl.isConnected) return close();
-          report(true); sentToTV = true; v.pause(); close();
-          toast('Sent to TV. Press Play there if needed.');
-        } catch (err) {
-          box.removeAttribute('aria-busy');
-          $$('button', box).forEach(b => { b.disabled = false; });
-          status.textContent = err.message;
-          if (err.status === 403) input.select();
-          else back();
-        }
-      }
-      discover();
+    showScreens(mirror, nativeCast, picker, async choice => {
+      await post('/api/cast/send', { ...choice, id: it.id, t: now() });
+      if (!pl.isConnected) return;
+      report(true); sentToTV = true; v.pause();
+      toast('Sent to TV. Press Play there if needed.');
     });
 
   });
@@ -1416,7 +1446,23 @@ function mountPlayer(it, startT, from) {
     const f = it.subs.find((x) => x.forced && en(x) && !x.auto) || it.subs.find((x) => x.auto) || it.subs.find((x) => x.forced && en(x));
     if (f) setSub(f.key, true);
   }
-  const begin = (t) => checkSize().then(() => { if (precheck(t) === 'native') return; if (P.mode === 'convert') toast(it.vr?.label ? 'Converting this VR video for this browser…' : 'This video is being converted on the server.'); load(t); });
+  const begin = async (t) => {
+    const pending = nextTV;
+    nextTV = null;
+    if (!it.live && pending?.profile === S.me.id && pending.until > Date.now()) {
+      try {
+        await post('/api/cast/send', { ...pending.choice, id: it.id, t });
+        if (!pl.isConnected) return;
+        sentToTV = true;
+        go('/', true);
+        toast('Sent to TV. Use the TV remote to control playback.');
+        return;
+      } catch (err) { toast(err.message); }
+    }
+    if (!pl.isConnected) return;
+    await checkSize();
+    if (precheck(t) === 'native') return; if (P.mode === 'convert') toast(it.vr?.label ? 'Converting this VR video for this browser…' : 'This video is being converted on the server.'); load(t);
+  };
   // Part-watched? Ask: resume or start over (unless the choice was just made, or it's a saved moment / live TV).
   const saved = it.progress && !it.progress.done && it.progress.pos > 30 ? it.progress.pos : 0;
   const resumeAt = startT > 30 ? startT : saved;

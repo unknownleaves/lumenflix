@@ -92,12 +92,13 @@ You need a UGREEN NAS that runs **UGOS Pro** (the DXP series). GitHub builds the
 
 ### Cast a library video to a TV
 
-1. Open your updated Lumenflix server in Amazon Silk on a Fire TV Stick, Samsung Internet on a Samsung TV, or another browser that can play Lumenflix videos. Sign in and choose the same profile as on your phone.
-2. Select the Cast icon next to Search on the TV, or open `/cast` on that server. Leave the page open. Choose **Rename** to give the screen a recognizable name.
-3. In the web or Android player, select **Cast to TV** and pick a screen. Enter its code only if prompted. To connect with one tap, choose **Allow without a code** on the TV first. Anyone using this profile can then send one video within five minutes.
-4. Playback continues from the requested position. Press OK or Play on the TV if autoplay is blocked. Use the TV remote for playback. To send another title, open the Cast screen again.
+Open Lumenflix using the NAS local IPv4 address on home Wi-Fi. Select **Cast to TV** beside Search to choose a screen for the next video within two minutes, or use Cast in the player for the current video.
 
-This transfers playback to the TV browser. The list refreshes automatically and only includes active Lumenflix screens on this server and profile. The sender waits for the TV to confirm it can open the library item. Video support depends on the TV browser and server conversion settings. Android also offers **Screen mirroring** through system settings on supported phones. Live TV uses system casting only, where available. The web player also offers **Use system picker** for receivers supported by your browser.
+- **DLNA** sends the original file directly from the server to a compatible TV, including Samsung models with media rendering enabled. Approve access on the TV if asked. Format and seek support depend on the receiver. The video travels over local HTTP with a temporary link restricted to that TV and file.
+- **Try mirroring** identifies a device that advertised an app launcher without a compatible video renderer. On supported Fire TV Sticks, enable Display Mirroring and select the stick in the phone’s mirroring menu. Compatibility depends on both devices. A DLNA receiver app on the stick is another option.
+- **Receive on this screen** is the optional browser receiver. On the TV, open Cast and select this option or visit `/cast`. Use the same profile on both devices. Choose **Allow without a code** for one video within five minutes, or enter the TV code after picking the screen.
+
+Discovery uses SSDP from the server. Keep the NAS and TV on the same LAN. Guest network isolation or Docker networking can block multicast. On Linux, if necessary use `network_mode: host` in place of the Compose ports section, after checking the NAS firewall and port availability. Keep ports private. Browser pairing works without multicast.
 
 ## What's included
 

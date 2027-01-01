@@ -971,6 +971,7 @@ route('POST', '/api/logout', (req, res) => send(res, 200, '{"ok":true}', 'applic
 
 // ---------------- server ----------------
 // Public target IDs are independent of both the PIN and the TV's polling secret.
+const dlna = require('./dlna');
 const screens = new Map();
 const available = (tv, profile) => tv.profile === profile.id && !tv.pending &&
   tv.expires > Date.now() && Date.now() - tv.seen < 7000;
@@ -980,8 +981,10 @@ setInterval(() => {
 
 route('GET', '/api/cast/devices', (req, res, { profile }) => {
   res.setHeader('Cache-Control', 'no-store');
-  json(res, { devices: [...screens.values()].filter(tv => available(tv, profile))
-    .map(({ target, name, locked }) => ({ target, name, locked })) });
+  const devices = [...screens.values()].filter(tv => available(tv, profile))
+    .map(({ target, name, locked }) => ({ target, name, locked }));
+  if (!SEC.isRemote(req)) devices.push(...dlna.list());
+  json(res, { devices });
 });
 
 route('POST', '/api/cast/screen', async (req, res, { profile }) => {
@@ -1018,6 +1021,21 @@ route('POST', '/api/cast/screen', async (req, res, { profile }) => {
 
 route('POST', '/api/cast/send', async (req, res, { profile }) => {
   const { target, code, id, t } = await body(req);
+  const it = typeof id === 'string' && lib.get(id);
+  if (!it?.file || !canPlay(profile, it)) return fail(res, 404, 'Video unavailable');
+  if (!Number.isFinite(t) || t < 0 || t > 2147483647) return fail(res, 400, 'Invalid position');
+  if (typeof target === 'string' && target.startsWith('lan-')) {
+    if (SEC.isRemote(req)) return fail(res, 403, 'Connect to home Wi-Fi to use this TV.');
+    const host = req.headers.host.split(':')[0];
+    if (!dlna.privateHost(host)) return fail(res, 400, 'Open Lumenflix using the NAS local IPv4 address.');
+    const port = req.socket.encrypted ? PORT : Number(req.headers.host.split(':')[1] || 80);
+    const mime = MIME['.' + it.file.ext];
+    if (!mime?.startsWith('video/')) return fail(res, 415, 'Unsupported TV format. Try screen mirroring.');
+    try {
+      await dlna.play(target, 'http://' + host + ':' + port, it, t, mime);
+      return json(res, { ok: true });
+    } catch { return fail(res, 502, 'TV did not start the video. Check TV permissions or try mirroring.'); }
+  }
   // Older APKs address the receiver by PIN alone.
   const tv = target ? [...screens.values()].find(s => s.target === target) : screens.get(code);
   if (!tv || !available(tv, profile)) return fail(res, 409, 'Screen unavailable. Refresh the list.');
@@ -1026,9 +1044,6 @@ route('POST', '/api/cast/send', async (req, res, { profile }) => {
     if (tv.misses >= 5) screens.delete(tv.code);
     return fail(res, 403, 'Check the code shown on the TV.');
   }
-  const it = typeof id === 'string' && lib.get(id);
-  if (!it?.file || !canPlay(profile, it)) return fail(res, 404, 'Video unavailable');
-  if (!Number.isFinite(t) || t < 0 || t > 2147483647) return fail(res, 400, 'Invalid position');
   const timer = setTimeout(() => finish(false), 6000);
   function clear() {
     clearTimeout(timer);
@@ -1057,6 +1072,15 @@ const server = http.createServer(async (req, res) => {
     const devTok = cookies(req).lf_dev || req.headers['x-lumenflix-device'];
     const device = devTok ? devices.check(devTok) : null;
     if (device) { device.lastIP = SEC.clientIP(req); req.device = device; }
+    // A DLNA renderer has no profile cookie. Only its socket IP and single-file grant work.
+    if (path0.startsWith('/tv-stream/')) {
+      const match = path0.match(/^\/tv-stream\/([0-9a-f]{64})\.[a-z0-9]+$/);
+      const ip = String(req.socket.remoteAddress).replace(/^::ffff:/, '');
+      const item = match && ['GET', 'HEAD'].includes(req.method) && dlna.media(match[1], ip, req.method);
+      if (!item) return fail(res, 404, 'Stream unavailable');
+      return serveFile(req, res, item.file.path, null, { track: true, cache: 'no-store',
+        headers: { 'transferMode.dlna.org': 'Streaming', 'contentFeatures.dlna.org': 'DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000' } });
+    }
     // 2. From outside your home network, a house password is required
     if (!PASSWORD && !device && SEC.isRemote(req)) return send(res, 403, 'Lumenflix is being reached from outside your home network, but no password is set. Add LUMENFLIX_PASSWORD to the compose file and redeploy.', 'text/plain; charset=utf-8');
     // 3. The house password: Lumenflix's own sign-in page (works on desktop, phones, TVs and through relays)
