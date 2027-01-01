@@ -13,6 +13,12 @@ import android.view.WindowManager;
 import android.widget.Toast;
 
 import androidx.media3.common.C;
+import androidx.media3.common.Format;
+import androidx.media3.exoplayer.DefaultRenderersFactory;
+import androidx.media3.exoplayer.ExoPlaybackException;
+import androidx.media3.exoplayer.mediacodec.MediaCodecInfo;
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil;
 import androidx.media3.common.ForwardingPlayer;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
@@ -35,12 +41,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/**
- * Lumenflix's built-in player. It uses the phone's own video hardware (like the Gallery or VLC do), so it plays
- * files the browser engine can't: MKV, HEVC/H.265, 10-bit, 4K and more, at full quality and without converting.
- * If this phone can't decode the sound (for example DTS), the server converts just the sound; if it can't decode
- * the picture at all, the server converts the video (when allowed in Settings).
- */
+/** Play the original in Lumenflix. Server conversion requires a per-playback choice. */
 @UnstableApi
 public class PlayerActivity extends Activity {
     static final String X_BASE = "base", X_ID = "id", X_START = "t", X_TITLE = "title", X_DUR = "dur", X_TOKEN = "tok", X_PIN = "pin", X_CONVERT = "conv", X_SUB = "sub";
@@ -82,18 +83,33 @@ public class PlayerActivity extends Activity {
         setContentView(view);
         hideBars();
 
-        exo = new ExoPlayer.Builder(this).build();
+        createPlayer(null);
+        addCastButton();
+        String title = getIntent().getStringExtra(X_TITLE);
+        if (title != null && !title.isEmpty()) setTitle(title);
+        start(Math.max(0, (long) (getIntent().getDoubleExtra(X_START, 0) * 1000)));
+        ui.postDelayed(saver, 10000);
+    }
+
+    private void createPlayer(String softwareMime) {
+        DefaultRenderersFactory renderers = new DefaultRenderersFactory(this)
+                .setEnableDecoderFallback(true);
+        if (softwareMime != null) {
+            renderers.setMediaCodecSelector((mime, secure, tunneling) -> {
+                java.util.List<MediaCodecInfo> codecs = new java.util.ArrayList<>(
+                        MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling));
+                if (softwareMime.equals(mime) && !secure && !tunneling)
+                    codecs.sort((a, b) -> Boolean.compare(b.softwareOnly, a.softwareOnly));
+                return codecs;
+            });
+        }
+        exo = new ExoPlayer.Builder(this, renderers).build();
         exo.addListener(new Player.Listener() {
             @Override public void onTracksChanged(Tracks tracks) { checkTracks(tracks); }
             @Override public void onPlayerError(PlaybackException e) { fallback(e); }
             @Override public void onPlaybackStateChanged(int s) { if (s == Player.STATE_ENDED) { save(true); finish(); } }
         });
         view.setPlayer(new Wrapped(exo));
-        addCastButton();
-        String title = getIntent().getStringExtra(X_TITLE);
-        if (title != null && !title.isEmpty()) setTitle(title);
-        start(Math.max(0, (long) (getIntent().getDoubleExtra(X_START, 0) * 1000)));
-        ui.postDelayed(saver, 10000);
     }
 
     private void addCastButton() {
@@ -294,70 +310,107 @@ public class PlayerActivity extends Activity {
         });
     }
 
-    // A slow connection, failed login or interrupted response says nothing about codec support.
+    // Never change the server stream because of a track report or an error callback.
     private void checkTracks(Tracks tracks) {
-        if (checkedTracks || mode != 0 || tracks.getGroups().isEmpty()) return;
-        boolean audio = false, audioOK = false, video = false, videoOK = false;
+        if (checkedTracks || mode == 2 || tracks.getGroups().isEmpty() || failure != null) return;
+        Format audio = null, video = null;
+        boolean audioOK = false, videoOK = false;
         for (Tracks.Group group : tracks.getGroups()) {
             if (group.getType() == C.TRACK_TYPE_AUDIO) {
-                audio = true;
-                audioOK |= group.isSupported(true);
+                audio = group.getTrackFormat(0);
+                audioOK |= group.isSupported(true) || group.isSelected();
             } else if (group.getType() == C.TRACK_TYPE_VIDEO) {
-                video = true;
-                videoOK |= group.isSupported(true);
+                video = group.getTrackFormat(0);
+                videoOK |= group.isSupported(true) || group.isSelected();
             }
         }
+        if (audio == null && video == null) return;
         checkedTracks = true;
-        if (video && !videoOK) {
-            if (canConvert) convert(2);
-            else showFailure("This phone cannot decode the video. Video conversion is disabled.");
-        } else if (audio && !audioOK) {
-            if (canRemux) convert(1);
-            else Toast.makeText(this, "Unsupported sound. Audio conversion is disabled.", Toast.LENGTH_LONG).show();
+        if (video != null && !videoOK) {
+            showFailure("Android found no supported video decoder for " + describe(video), canConvert ? 2 : 0);
+        } else if (mode == 0 && audio != null && !audioOK) {
+            showFailure("Android found no supported audio decoder for " + describe(audio), canRemux ? 1 : 0);
         }
     }
 
-    private void convert(int nextMode) {
-        long at = position();
-        mode = nextMode;
-        Toast.makeText(this, mode == 1 ? "Adapting the container or sound…" : "Converting unsupported video…",
-                Toast.LENGTH_SHORT).show();
-        jumpTo(at);
+    private static String describe(Format f) {
+        if (f == null) return "unknown format";
+        String text = f.sampleMimeType == null ? "unknown codec" : f.sampleMimeType;
+        if (f.codecs != null) text += " (" + f.codecs + ")";
+        if (f.width > 0 && f.height > 0) text += " · " + f.width + "×" + f.height;
+        return text;
     }
 
     private void fallback(PlaybackException error) {
         if (failure != null || isFinishing()) return;
-        boolean format = false;
-        switch (error.errorCode) {
-            case PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED:
-            case PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED:
-            case PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES:
-            case PlaybackException.ERROR_CODE_DECODER_INIT_FAILED:
-            case PlaybackException.ERROR_CODE_DECODING_FAILED:
-                format = true;
-                break;
+        Format format = error instanceof ExoPlaybackException
+                ? ((ExoPlaybackException) error).rendererFormat : null;
+        String mime = format == null ? null : format.sampleMimeType;
+        boolean audio = MimeTypes.isAudio(mime);
+        boolean video = MimeTypes.isVideo(mime);
+        boolean container = error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED;
+        boolean decoder = error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED
+                || error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES
+                || error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED
+                || error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED;
+
+        // Initialization fallback is handled by Media3. A decoder can also fail
+        // after starting. Try a different installed decoder once on the original.
+        if (mode == 0 && error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED
+                && (video || audio) && !softwareTried && hasSoftwareDecoder(mime)) {
+            softwareTried = true;
+            long at = position();
+            ui.post(() -> {
+                if (exo == null || isFinishing() || failure != null) return;
+                view.setPlayer(null);
+                exo.release();
+                createPlayer(mime);
+                start(at);
+            });
+            return;
         }
-        if (format) {
-            if (mode == 0 && canRemux) { convert(1); return; }
-            if (mode < 2 && canConvert) { convert(2); return; }
-        }
-        showFailure((format ? "This format could not be played." :
-                "Playback stopped. Check your connection and remote sign-in. Retry resumes in the same playback mode.")
-                + "\n" + error.getErrorCodeName());
+        int offer = 0;
+        if (mode == 0 && canRemux && (container || (decoder && audio))) offer = 1;
+        else if (mode < 2 && canConvert && (container || (decoder && video))) offer = 2;
+        String reason = decoder || container ? "Playback failed" + (format == null ? "" : " for " + describe(format))
+                : "Playback stopped. Check your connection and remote sign-in.";
+        showFailure(reason + "\n" + error.getErrorCodeName(), offer);
     }
 
+    private static boolean hasSoftwareDecoder(String mime) {
+        try {
+            for (MediaCodecInfo codec : MediaCodecSelector.DEFAULT.getDecoderInfos(mime, false, false))
+                if (codec.softwareOnly) return true;
+        } catch (MediaCodecUtil.DecoderQueryException ignored) {}
+        return false;
+    }
+
+    private boolean softwareTried;
     private android.app.AlertDialog failure;
 
-    private void showFailure(String message) {
+    private void showFailure(String message, int offer) {
         if (failure != null || isFinishing()) return;
         long at = position();
         exo.pause();
-        failure = new android.app.AlertDialog.Builder(this)
+        if (offer != 0) message += "\n\nServer conversion is optional for this video.";
+        android.app.AlertDialog.Builder prompt = new android.app.AlertDialog.Builder(this)
                 .setTitle("Playback interrupted")
                 .setMessage(message)
-                .setPositiveButton("Retry", (dialog, which) -> { failure = null; jumpTo(at); })
+                .setPositiveButton("Retry original", (dialog, which) -> {
+                    failure = null;
+                    mode = 0;
+                    start(at);
+                })
                 .setNegativeButton("Back", (dialog, which) -> finish())
-                .setOnCancelListener(dialog -> finish()).show();
+                .setOnCancelListener(dialog -> finish());
+        if (offer != 0) {
+            prompt.setNeutralButton(offer == 1 ? "Adapt audio/container" : "Convert video", (dialog, which) -> {
+                failure = null;
+                mode = offer;
+                jumpTo(at);
+            });
+        }
+        failure = prompt.show();
     }
 
     private long position() { return exo == null ? 0 : (mode == 0 ? exo.getCurrentPosition() : offsetMs + exo.getCurrentPosition()); }
