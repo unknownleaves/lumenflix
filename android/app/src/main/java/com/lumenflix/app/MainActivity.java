@@ -741,6 +741,9 @@ public class MainActivity extends Activity {
                     if (u.getPath() != null && u.getPath().startsWith("/app/play/")) { playNative(u); return true; }
                     return false;
                 }
+                // Never hand player redirects or media links to external applications.
+                if (req.isRedirect() || !req.hasGesture() || (u.getPath() != null &&
+                        u.getPath().matches("(?i)(/(stream|watch|app/play|hls)/.*|.*[.](mp4|mkv|mov|m4v|webm|avi|m3u8|ts))"))) return true;
                 // A model's pages (Instagram, X, OnlyFans...) always open in the built-in profile viewer, however the page asked for them.
                 if ("https".equals(u.getScheme()) && SocialActivity.isSocial(u)) {
                     Intent i = new Intent(MainActivity.this, SocialActivity.class); i.putExtra(SocialActivity.X_URL, u.toString()); startActivity(i);
@@ -824,15 +827,23 @@ public class MainActivity extends Activity {
             Uri u = Uri.parse(url);
             if (relayHost != null) { relayEvent("got a file instead of a page (" + mime + ", " + length + " bytes) @" + brief(u)); return; }
             if (!sameServer(u)) return;
+            if (u.getPath() != null && u.getPath().matches("/stream/[A-Za-z0-9_-]+") && !"1".equals(u.getQueryParameter("dl"))) {
+                playNative(u);
+                return;
+            }
             download(url, URLUtil.guessFileName(url, disposition, mime), mime);
         });
         return w;
     }
 
+    private static int effectivePort(Uri uri) {
+        return uri.getPort() >= 0 ? uri.getPort() : ("https".equals(uri.getScheme()) ? 443 : 80);
+    }
+
     private boolean sameServer(Uri u) {
         if (base.isEmpty()) return false;
         Uri b = Uri.parse(base);
-        return b.getScheme().equals(u.getScheme()) && b.getHost() != null && b.getHost().equalsIgnoreCase(u.getHost()) && b.getPort() == u.getPort();
+        return b.getScheme().equals(u.getScheme()) && b.getHost() != null && b.getHost().equalsIgnoreCase(u.getHost()) && effectivePort(b) == effectivePort(u);
     }
 
     static void openCastSettings(Activity activity) {
@@ -850,6 +861,8 @@ public class MainActivity extends Activity {
         if (id == null || !id.matches("[A-Za-z0-9_-]{1,64}")) return;
         Intent i = new Intent(this, PlayerActivity.class);
         i.putExtra(PlayerActivity.X_BASE, base);
+        i.putExtra(PlayerActivity.X_UA, web.getSettings().getUserAgentString());
+        i.putExtra(PlayerActivity.X_REMUX, !"0".equals(u.getQueryParameter("remux")));
         i.putExtra(PlayerActivity.X_ID, id);
         i.putExtra(PlayerActivity.X_TOKEN, cfg.token());
         i.putExtra(PlayerActivity.X_PIN, cfg.certFp);

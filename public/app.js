@@ -1027,12 +1027,17 @@ function mountPlayer(it, startT, from) {
   // phone's video hardware: full quality, no conversion. VR/3D stay here (they need Lumenflix's VR viewer).
   const appV = +((navigator.userAgent.match(/LumenflixApp\/1\.(\d+)/) || [])[1] || 0);
   const nativeOK = appV >= 13 && !it.live && !it.vr?.label;
+  // Use the in-app decoder before opening a relay stream or applying a browser-only conversion plan.
+  const nativeFirst = nativeOK && (S.server.security?.remote || P.mode !== 'direct' || plan.warn);
   let handedOff = false;
   function playInApp(t) {
     if (handedOff) return 'native'; handedOff = true;
     (P.sysPause = Date.now(), v.pause()); v.removeAttribute('src'); try { v.load(); } catch {}
-    location.href = `/app/play/${it.id}?t=${Math.floor(t || 0)}&dur=${Math.round(dur() || 0)}&title=${encodeURIComponent(it.title || '')}&conv=${conv().full ? 1 : 0}${P.sub ? '&sub=' + P.sub : ''}`;
-    setTimeout(exit, 400);
+    // Android may suspend JS immediately. A reload on return must not launch the movie again.
+    const back = it.private && it.folderId ? '/folder/' + it.folderId : '/title/' + (it.showId || it.id);
+    history.replaceState({}, '', back);
+    location.href = `/app/play/${it.id}?t=${Math.floor(t || 0)}&dur=${Math.round(dur() || 0)}&title=${encodeURIComponent(it.title || '')}&remux=${conv().remux ? 1 : 0}&conv=${conv().full ? 1 : 0}${P.sub ? '&sub=' + P.sub : ''}`;
+    setTimeout(() => { if (pl.isConnected && location.pathname === back) route(); }, 400);
     return 'native';
   }
   const details = () => [(it.container || '').toUpperCase(), it.video ? `${(it.video.codec || '').toUpperCase()}${it.video.level ? ' level ' + (it.video.codec === 'h264' ? (it.video.level / 10).toFixed(1) : it.video.codec === 'hevc' ? (it.video.level / 30).toFixed(1) : it.video.level) : ''}${it.video.bits > 8 ? ' 10-bit' : ''}${it.video.w ? ` ${it.video.w}×${it.video.h}` : ''}${it.video.fps ? ' ' + it.video.fps + 'fps' : ''}` : '', it.vr?.label || '', it.audio?.[0] ? `${(it.audio[0].codec || '').toUpperCase()} sound` : ''].filter(Boolean).join(' · ');
@@ -1098,7 +1103,9 @@ function mountPlayer(it, startT, from) {
   }
   v.addEventListener('error', async () => {
     if (it.live) return cantPlay('The live channel stopped or couldn’t be converted.');
-    if (nativeOK && !handedOff) return playInApp(now());
+    if (handedOff || !pl.isConnected) return;
+    if (nativeOK) return playInApp(now() || startT);
+    if (v.error?.code === 2) return cantPlay('The connection was interrupted. Check your connection and retry.');
     tried.add(P.mode);
     const videoOK = browserCanPlayVideo();
     if (!tried.has('remux') && videoOK && conv().remux && P.mode === 'direct') { P.mode = 'remux'; toast('Switching to converted sound…'); return load(now()); }
@@ -1128,7 +1135,7 @@ function mountPlayer(it, startT, from) {
   // progress reporting (every 10s, on pause, on leave)
   let lastSent = 0, sentToTV = false;
   v.addEventListener('playing', () => { sentToTV = false; });
-  const report = (force) => { if (sentToTV || it.live || !dur()) return; const t = now(); if (!force && Math.abs(t - lastSent) < 10) return; lastSent = t; const b = JSON.stringify({ id: it.id, pos: t, dur: dur() }); fetch('/api/progress', { method: 'POST', body: b, keepalive: true, credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Lumenflix': '1' } }).catch(() => {}); };
+  const report = (force) => { if (handedOff || sentToTV || it.live || !dur()) return; const t = now(); if (!force && Math.abs(t - lastSent) < 10) return; lastSent = t; const b = JSON.stringify({ id: it.id, pos: t, dur: dur() }); fetch('/api/progress', { method: 'POST', body: b, keepalive: true, credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Lumenflix': '1' } }).catch(() => {}); };
   v.addEventListener('pause', () => { report(true); $('#pplay').innerHTML = I.play(24); $('#pplay').setAttribute('aria-label', 'Play'); pl.classList.remove('idle'); });
   // Intermission: a paused film raises the house lights halfway and shows where you are and when it would end.
   let interT = 0;
@@ -1437,8 +1444,8 @@ function mountPlayer(it, startT, from) {
     });
   };
   // start
-  if (P.mode === 'convert') toast('This video is being converted on the server, which uses more power.');
-  if (plan.warn) toast(plan.warn);
+  if (!nativeFirst && P.mode === 'convert') toast('This video is being converted on the server, which uses more power.');
+  if (!nativeFirst && plan.warn) toast(plan.warn);
   const pref = S.prefs.subLang; const prefSub = pref && it.subs.find((x) => x.lang === pref && !x.forced);
   if (prefSub) setSub(prefSub.key, true);
   else if (S.prefs.forcedSubs !== false) {   // English film with lines in another language: show just those lines
@@ -1460,6 +1467,7 @@ function mountPlayer(it, startT, from) {
       } catch (err) { toast(err.message); }
     }
     if (!pl.isConnected) return;
+    if (nativeFirst) return playInApp(t);
     await checkSize();
     if (precheck(t) === 'native') return; if (P.mode === 'convert') toast(it.vr?.label ? 'Converting this VR video for this browser…' : 'This video is being converted on the server.'); load(t);
   };

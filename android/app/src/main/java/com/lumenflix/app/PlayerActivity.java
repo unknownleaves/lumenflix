@@ -50,13 +50,16 @@ public class PlayerActivity extends Activity {
     private ExoPlayer exo;
     private PlayerView view;
     private String base, id, token, pin;
-    private boolean canConvert;
+    static final String X_UA = "agent", X_REMUX = "remux";
+    private String agent;
+    private boolean canConvert, canRemux;
     private String sub;   // subtitles chosen in Lumenflix (e.g. the foreign-language parts), shown here too
     private double knownDur;
     // mode: 0 = the original file, 1 = server converts the sound only, 2 = server converts the video
     private int mode = 0;
     private long offsetMs = 0;      // where a converted stream started
     private boolean checkedTracks;
+    private volatile int seekGeneration;
     private long lastSaved;
 
     @Override protected void onCreate(Bundle b) {
@@ -65,6 +68,8 @@ public class PlayerActivity extends Activity {
         id = getIntent().getStringExtra(X_ID);
         token = getIntent().getStringExtra(X_TOKEN);
         pin = getIntent().getStringExtra(X_PIN);
+        agent = getIntent().getStringExtra(X_UA);
+        canRemux = getIntent().getBooleanExtra(X_REMUX, true);
         canConvert = getIntent().getBooleanExtra(X_CONVERT, false);
         sub = getIntent().getStringExtra(X_SUB);
         knownDur = getIntent().getDoubleExtra(X_DUR, 0);
@@ -79,7 +84,7 @@ public class PlayerActivity extends Activity {
 
         exo = new ExoPlayer.Builder(this).build();
         exo.addListener(new Player.Listener() {
-            @Override public void onTracksChanged(Tracks tracks) { checkSound(tracks); }
+            @Override public void onTracksChanged(Tracks tracks) { checkTracks(tracks); }
             @Override public void onPlayerError(PlaybackException e) { fallback(e); }
             @Override public void onPlaybackStateChanged(int s) { if (s == Player.STATE_ENDED) { save(true); finish(); } }
         });
@@ -105,6 +110,7 @@ public class PlayerActivity extends Activity {
     private org.json.JSONArray screens() throws Exception {
         String url = base + "/api/cast/devices";
         HttpURLConnection c = Net.open(url, token, pin, 5000, new String[1]);
+        if (agent != null) c.setRequestProperty("User-Agent", agent);
         try {
             String ck = android.webkit.CookieManager.getInstance().getCookie(url);
             if (ck != null) c.setRequestProperty("Cookie", ck);
@@ -214,6 +220,7 @@ public class PlayerActivity extends Activity {
 
     private int postJson(String url, String json) throws Exception {
         HttpURLConnection c = Net.open(url, token, pin, 11000, new String[1]);
+        if (agent != null) c.setRequestProperty("User-Agent", agent);
         try {
             String ck = android.webkit.CookieManager.getInstance().getCookie(url);
             if (ck != null) c.setRequestProperty("Cookie", ck);
@@ -227,6 +234,7 @@ public class PlayerActivity extends Activity {
     }
 
     private void start(long atMs) {
+        seekGeneration++;
         String url;
         if (mode == 0) { url = base + "/stream/" + id; offsetMs = 0; }
         else {
@@ -241,10 +249,15 @@ public class PlayerActivity extends Activity {
                 new MediaItem.SubtitleConfiguration.Builder(android.net.Uri.parse(base + "/subs/" + id + "/" + sub + ".vtt"))
                     .setMimeType(MimeTypes.TEXT_VTT).setLanguage("en").setSelectionFlags(C.SELECTION_FLAG_DEFAULT | C.SELECTION_FLAG_FORCED).build()));
         }
-        MediaSource src = new DefaultMediaSourceFactory(this).setDataSourceFactory(() -> new NetDataSource(t, p)).createMediaSource(mi.build());
-        exo.setMediaSource(src);
+        DefaultMediaSourceFactory factory = new DefaultMediaSourceFactory(this)
+                .setDataSourceFactory(() -> new NetDataSource(t, p, agent));
+        // A converted response is generated from a timestamp, not a seekable file.
+        // Never let a byte retry start another ffmpeg process from the beginning.
+        if (mode != 0) factory.setLoadErrorHandlingPolicy(
+                new androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy(0));
+        MediaSource src = factory.createMediaSource(mi.build());
+        exo.setMediaSource(src, mode == 0 ? atMs : 0);
         exo.prepare();
-        if (mode == 0 && atMs > 0) exo.seekTo(atMs);
         exo.setPlayWhenReady(true);
     }
 
@@ -254,51 +267,97 @@ public class PlayerActivity extends Activity {
      */
     private void jumpTo(long ms) {
         if (mode != 1 || ms < 1000) { start(ms); return; }
+        final int generation = ++seekGeneration;
         final String url = base + "/api/seekpoint/" + id + "?t=" + (ms / 1000.0);
         bg.execute(() -> {
+            if (generation != seekGeneration) return;
             long at = ms;
+            HttpURLConnection c = null;
             try {
-                java.net.HttpURLConnection c = Net.open(url, token, pin, 6000, new String[1]);
+                c = Net.open(url, token, pin, 6000, new String[1]);
+                if (agent != null) c.setRequestProperty("User-Agent", agent);
                 String ck = android.webkit.CookieManager.getInstance().getCookie(url);
                 if (ck != null) c.setRequestProperty("Cookie", ck);
                 if (c.getResponseCode() == 200) {
-                    try (java.io.InputStream in = c.getInputStream()) {
-                        String body = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+                    try (java.io.BufferedReader in = new java.io.BufferedReader(
+                            new java.io.InputStreamReader(c.getInputStream(), StandardCharsets.UTF_8))) {
+                        String body = in.readLine();
                         double t = new JSONObject(body).optDouble("t", -1);
                         if (t >= 0) at = (long) (t * 1000);
                     }
                 }
-                c.disconnect();
-            } catch (Exception ignored) {}
-            final long fat = at;
-            ui.post(() -> { if (exo != null) start(fat); });
+            } catch (Exception ignored) {
+                // The stream endpoint can also align the requested timestamp.
+            } finally { if (c != null) c.disconnect(); }
+            final long aligned = at;
+            ui.post(() -> { if (exo != null && generation == seekGeneration) start(aligned); });
         });
     }
 
-    /** The picture plays but this phone has no decoder for the sound (DTS, TrueHD…): have the server convert just the sound. */
-    private void checkSound(Tracks tracks) {
-        if (checkedTracks || mode != 0) return;
-        boolean hasAudio = false, audioOK = false;
-        for (Tracks.Group g : tracks.getGroups()) {
-            if (g.getType() != C.TRACK_TYPE_AUDIO) continue;
-            hasAudio = true;
-            for (int i = 0; i < g.length; i++) if (g.isTrackSupported(i)) audioOK = true;
+    // A slow connection, failed login or interrupted response says nothing about codec support.
+    private void checkTracks(Tracks tracks) {
+        if (checkedTracks || mode != 0 || tracks.getGroups().isEmpty()) return;
+        boolean audio = false, audioOK = false, video = false, videoOK = false;
+        for (Tracks.Group group : tracks.getGroups()) {
+            if (group.getType() == C.TRACK_TYPE_AUDIO) {
+                audio = true;
+                audioOK |= group.isSupported(true);
+            } else if (group.getType() == C.TRACK_TYPE_VIDEO) {
+                video = true;
+                videoOK |= group.isSupported(true);
+            }
         }
-        if (tracks.getGroups().isEmpty()) return;
         checkedTracks = true;
-        if (hasAudio && !audioOK) {
-            Toast.makeText(this, "This phone can’t play this sound format, so the server is converting the sound", Toast.LENGTH_LONG).show();
-            long at = exo.getCurrentPosition();
-            mode = 1; jumpTo(at);
+        if (video && !videoOK) {
+            if (canConvert) convert(2);
+            else showFailure("This phone cannot decode the video. Video conversion is disabled.");
+        } else if (audio && !audioOK) {
+            if (canRemux) convert(1);
+            else Toast.makeText(this, "Unsupported sound. Audio conversion is disabled.", Toast.LENGTH_LONG).show();
         }
     }
 
-    private void fallback(PlaybackException e) {
+    private void convert(int nextMode) {
         long at = position();
-        if (mode == 0) { mode = 1; Toast.makeText(this, "Trying with converted sound…", Toast.LENGTH_SHORT).show(); jumpTo(at); return; }
-        if (mode == 1 && canConvert) { mode = 2; Toast.makeText(this, "Converting the video while you watch…", Toast.LENGTH_SHORT).show(); start(at); return; }
-        Toast.makeText(this, "This video can’t play on this phone" + (canConvert ? "" : ". An admin can turn on video conversion in Lumenflix Settings") + ". (" + e.getErrorCodeName() + ")", Toast.LENGTH_LONG).show();
-        finish();
+        mode = nextMode;
+        Toast.makeText(this, mode == 1 ? "Adapting the container or sound…" : "Converting unsupported video…",
+                Toast.LENGTH_SHORT).show();
+        jumpTo(at);
+    }
+
+    private void fallback(PlaybackException error) {
+        if (failure != null || isFinishing()) return;
+        boolean format = false;
+        switch (error.errorCode) {
+            case PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED:
+            case PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED:
+            case PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES:
+            case PlaybackException.ERROR_CODE_DECODER_INIT_FAILED:
+            case PlaybackException.ERROR_CODE_DECODING_FAILED:
+                format = true;
+                break;
+        }
+        if (format) {
+            if (mode == 0 && canRemux) { convert(1); return; }
+            if (mode < 2 && canConvert) { convert(2); return; }
+        }
+        showFailure((format ? "This format could not be played." :
+                "Playback stopped. Check your connection and remote sign-in. Retry resumes in the same playback mode.")
+                + "\n" + error.getErrorCodeName());
+    }
+
+    private android.app.AlertDialog failure;
+
+    private void showFailure(String message) {
+        if (failure != null || isFinishing()) return;
+        long at = position();
+        exo.pause();
+        failure = new android.app.AlertDialog.Builder(this)
+                .setTitle("Playback interrupted")
+                .setMessage(message)
+                .setPositiveButton("Retry", (dialog, which) -> { failure = null; jumpTo(at); })
+                .setNegativeButton("Back", (dialog, which) -> finish())
+                .setOnCancelListener(dialog -> finish()).show();
     }
 
     private long position() { return exo == null ? 0 : (mode == 0 ? exo.getCurrentPosition() : offsetMs + exo.getCurrentPosition()); }
@@ -328,6 +387,7 @@ public class PlayerActivity extends Activity {
     @Override protected void onPause() { super.onPause(); save(true); if (exo != null) exo.pause(); }
     @Override protected void onResume() { super.onResume(); hideBars(); }
     @Override protected void onDestroy() {
+        seekGeneration++;
         ui.removeCallbacksAndMessages(null);
         if (exo != null) { save(true); exo.release(); exo = null; }
         bg.shutdown();

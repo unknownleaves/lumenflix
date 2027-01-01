@@ -90,6 +90,10 @@ You need a UGREEN NAS that runs **UGOS Pro** (the DXP series). GitHub builds the
 
 ---
 
+### Android playback away from home
+
+The Android app opens ordinary remote library videos in its built-in player and requests the original file in small byte ranges. Keep the server and APK up to date. Remote links must pass through HTTP range requests and the signed-in session. If the connection drops, Retry keeps the same playback mode. Unsupported formats may still require server conversion. Direct playback needs enough home upload speed for the original bitrate. Live TV and VR/3D use their own players.
+
 ### Cast a library video to a TV
 
 Open Lumenflix using the NAS local IPv4 address on home Wi-Fi. Select **Cast to TV** beside Search to choose a screen for the next video within two minutes, or use Cast in the player for the current video.
