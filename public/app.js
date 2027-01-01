@@ -1447,11 +1447,14 @@ function mountPlayer(it, startT, from) {
   if (!nativeFirst && P.mode === 'convert') toast('This video is being converted on the server, which uses more power.');
   if (!nativeFirst && plan.warn) toast(plan.warn);
   const pref = S.prefs.subLang; const prefSub = pref && it.subs.find((x) => x.lang === pref && !x.forced);
-  if (prefSub) setSub(prefSub.key, true);
+  // Native playback handles the chosen subtitle itself. Fetching an embedded
+  // track here could start a full-file FFmpeg scan before the player opens.
+  const initialSub = key => { if (nativeFirst) P.sub = key; else setSub(key, true); };
+  if (prefSub) initialSub(prefSub.key);
   else if (S.prefs.forcedSubs !== false) {   // English film with lines in another language: show just those lines
     const en = (x) => /^english$/i.test(x.lang) || x.lang === 'Unknown';
     const f = it.subs.find((x) => x.forced && en(x) && !x.auto) || it.subs.find((x) => x.auto) || it.subs.find((x) => x.forced && en(x));
-    if (f) setSub(f.key, true);
+    if (f) initialSub(f.key);
   }
   const begin = async (t) => {
     const pending = nextTV;

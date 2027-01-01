@@ -13,11 +13,23 @@ public final class RemoteVideoTest {
         new Random(123).nextBytes(file);
         java.util.List<Integer> lengths = new java.util.concurrent.CopyOnWriteArrayList<>();
         AtomicInteger requests = new AtomicInteger();
+        java.util.concurrent.CountDownLatch firstRead = new java.util.concurrent.CountDownLatch(1);
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
             try {
                 requests.incrementAndGet();
                 String path = exchange.getRequestURI().getPath();
+                if (path.equals("/progressive")) {
+                    exchange.getResponseHeaders().set("Content-Range", "bytes 0-524287/" + file.length);
+                    exchange.sendResponseHeaders(206, 524288);
+                    exchange.getResponseBody().write(file, 0, 4096);
+                    exchange.getResponseBody().flush();
+                    try {
+                        if (firstRead.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                            exchange.getResponseBody().write(file, 4096, 524288 - 4096);
+                    } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                    return;
+                }
                 if (path.equals("/login")) {
                     exchange.getResponseHeaders().set("Content-Type", "text/html");
                     exchange.sendResponseHeaders(200, -1);
@@ -57,7 +69,22 @@ public final class RemoteVideoTest {
                     }
                 }
             }
-            System.out.println("Remote video ranges, sign-in response, ignored seek and early EOF passed");
+            // The server withholds the rest until the client has consumed the first bytes.
+            try (RemoteVideo source = new RemoteVideo(() -> (HttpURLConnection) new URL(base + "/progressive").openConnection())) {
+                long size = source.open(0, -1);
+                assert size == file.length;
+                byte[] bytes = new byte[8192];
+                int n = source.read(bytes, 0, bytes.length);
+                assert n > 0 && n <= 4096;
+                firstRead.countDown();
+                int count = n;
+                while (count < 524288) {
+                    n = source.read(bytes, 0, bytes.length);
+                    assert n > 0;
+                    count += n;
+                }
+            }
+            System.out.println("Progressive first read, remote video ranges, sign-in response, ignored seek and early EOF passed");
         } finally { server.stop(0); }
     }
 }

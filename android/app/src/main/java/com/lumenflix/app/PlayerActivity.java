@@ -21,6 +21,7 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil;
 import androidx.media3.common.ForwardingPlayer;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.exoplayer.source.MediaSource;
@@ -54,6 +55,8 @@ public class PlayerActivity extends Activity {
     static final String X_UA = "agent", X_REMUX = "remux";
     private String agent;
     private boolean canConvert, canRemux;
+    private int embeddedSubtitle = -1;
+    private boolean subtitleSelected;
     private String sub;   // subtitles chosen in Lumenflix (e.g. the foreign-language parts), shown here too
     private double knownDur;
     // mode: 0 = the original file, 1 = server converts the sound only, 2 = server converts the video
@@ -73,6 +76,7 @@ public class PlayerActivity extends Activity {
         canRemux = getIntent().getBooleanExtra(X_REMUX, true);
         canConvert = getIntent().getBooleanExtra(X_CONVERT, false);
         sub = getIntent().getStringExtra(X_SUB);
+        if (sub != null && sub.matches("e[0-9]{1,3}")) embeddedSubtitle = Integer.parseInt(sub.substring(1));
         knownDur = getIntent().getDoubleExtra(X_DUR, 0);
         if (base == null || id == null || !id.matches("[A-Za-z0-9_-]{1,64}")) { finish(); return; }
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -331,9 +335,10 @@ public class PlayerActivity extends Activity {
             url = base + "/stream/" + id + "/convert?t=" + (atMs / 1000.0) + "&a=0" + (mode == 2 ? "&full=1&w=1920" : "");
         }
         checkedTracks = false;
+        subtitleSelected = false;
         final String t = token, p = pin;
         MediaItem.Builder mi = new MediaItem.Builder().setUri(url);
-        if (sub != null && mode == 0) {   // converted streams start part-way, so their subtitle times wouldn't line up
+        if (sub != null && embeddedSubtitle < 0 && mode == 0) {   // converted streams start part-way, so their subtitle times wouldn't line up
             mi.setSubtitleConfigurations(java.util.Collections.singletonList(
                 new MediaItem.SubtitleConfiguration.Builder(android.net.Uri.parse(base + "/subs/" + id + "/" + sub + ".vtt"))
                     .setMimeType(MimeTypes.TEXT_VTT).setLanguage("en").setSelectionFlags(C.SELECTION_FLAG_DEFAULT | C.SELECTION_FLAG_FORCED).build()));
@@ -405,7 +410,25 @@ public class PlayerActivity extends Activity {
         return true;
     }
 
+    // eN is the subtitle stream index, counting image as well as text tracks.
+    // Use Media3's demuxed cues instead of waiting for a second NAS scan.
+    private void selectEmbeddedSubtitle(Tracks tracks) {
+        if (subtitleSelected || mode != 0 || embeddedSubtitle < 0) return;
+        int index = embeddedSubtitle;
+        for (Tracks.Group group : tracks.getGroups()) {
+            if (group.getType() != C.TRACK_TYPE_TEXT) continue;
+            if (index >= group.length) { index -= group.length; continue; }
+            subtitleSelected = true;
+            if (group.isTrackSupported(index) && !group.isTrackSelected(index)) {
+                exo.setTrackSelectionParameters(exo.getTrackSelectionParameters().buildUpon()
+                        .setOverrideForType(new TrackSelectionOverride(group.getMediaTrackGroup(), index)).build());
+            }
+            return;
+        }
+    }
+
     private void checkTracks(Tracks tracks) {
+        selectEmbeddedSubtitle(tracks);
         if (switchingToHevc || checkedTracks || mode == 2 || tracks.getGroups().isEmpty() || failure != null) return;
         Format audio = null, video = null;
         boolean audioOK = false, videoOK = false;
