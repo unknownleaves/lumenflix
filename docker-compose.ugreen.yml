@@ -7,6 +7,8 @@ services:
     container_name: lumenflix
     restart: unless-stopped
     init: true
+    # Cast to a DLNA TV (Samsung, LG...): finding TVs needs the NAS's own network. If the TV list stays empty,
+    # replace this ports: section with   network_mode: host   (the same two ports, 8787 and 8443, then answer directly).
     ports:
       - "8787:8787"
       - "8443:8443"            # secure address for VR headsets & phone motion: https://<your-nas-ip>:8443

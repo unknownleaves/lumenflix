@@ -105,8 +105,11 @@ public class PlayerActivity extends Activity {
     private long waitingSince;
 
     private boolean supportsDolbyVisionDisplay() {
+        // Some phones and TV boxes report no HDR information at all: treat that as "no Dolby Vision", never crash.
         android.view.Display display = getWindowManager().getDefaultDisplay();
-        for (int type : display.getHdrCapabilities().getSupportedHdrTypes()) {
+        android.view.Display.HdrCapabilities hdr = display == null ? null : display.getHdrCapabilities();
+        if (hdr == null || hdr.getSupportedHdrTypes() == null) return false;
+        for (int type : hdr.getSupportedHdrTypes()) {
             if (type == android.view.Display.HdrCapabilities.HDR_TYPE_DOLBY_VISION) return true;
         }
         return false;

@@ -230,7 +230,8 @@ function drawer(active) {
       <div class="drawer-top"><a class="logo" href="/">${I.logo()}lumenflix</a><button class="iconbtn" data-menuclose aria-label="Close menu">${I.plus(22).replace('<svg', '<svg style="transform:rotate(45deg)"')}</button></div>
       <a class="drawer-me" href="/profiles"><span class="avatar" style="background:${esc(me?.color)}">${esc((me?.name || '?')[0])}</span><span><b>${esc(me?.name || '')}</b><span class="muted">Switch profile</span></span></a>
       <div class="drawer-list">${navItems().map((x) => link(x)).join('')}</div>
-      <div class="drawer-list drawer-more">${[['/clips', 'Clips', I.clips], ['/search', 'Search', I.search], ['/downloads', 'Downloads', I.down], ['/settings', 'Settings', I.gear]].map(([h, t, icon]) => link([h, t], icon)).join('')}</div>
+      <div class="drawer-list drawer-more">${[['/clips', 'Clips', I.clips], ['/search', 'Search', I.search], ['/downloads', 'Downloads', I.down], ['/settings', 'Settings', I.gear]].map(([h, t, icon]) => link([h, t], icon)).join('')}
+        <button type="button" class="drawer-cast" data-cast-list data-menuclose>${I.cast(22)}<span>Cast to TV</span></button></div>
     </nav></div>`;
 }
 function setMenu(open) {
@@ -255,7 +256,7 @@ function shell(html, active) {
     <nav class="nav" aria-label="Main">${navItems().map(([h, t]) => `<a href="${h}" class="${active === h ? 'on' : ''}">${esc(t)}</a>`).join('')}</nav>
     <span class="spacer"></span>
     <a class="iconbtn" href="/search" aria-label="Search">${I.search(20)}</a>
-    <button class="iconbtn" data-cast-list aria-label="Cast to TV" title="Cast to TV">${I.cast(20)}</button>
+    <button class="iconbtn hide-sm" data-cast-list aria-label="Cast to TV" title="Cast to TV">${I.cast(20)}</button>
     <a class="iconbtn hide-sm" href="/settings" aria-label="Settings">${I.gear(20)}</a>
     <a class="avatar" href="/profiles" aria-label="Switch profile, now ${esc(me?.name)}" style="background:${esc(me?.color)}">${esc((me?.name || '?')[0])}</a>
   </header>${drawer(active)}<main>${html}</main>
